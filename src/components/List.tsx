@@ -1,5 +1,20 @@
 import { IoClose } from "react-icons/io5";
-export const List = ({ items, deleteItem, checkedItem, clearItems }) => {
+import type { ReactElement } from "react";
+import type { Task } from "../types";
+
+interface ListProps {
+  items: Task[];
+  deleteItem: (id: string) => void;
+  checkedItem: (id: string) => void;
+  clearItems: () => void;
+}
+
+export const List = ({
+  items,
+  deleteItem,
+  checkedItem,
+  clearItems,
+}: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
 
   return (
@@ -21,7 +36,7 @@ export const List = ({ items, deleteItem, checkedItem, clearItems }) => {
                 <label
                   htmlFor={`task-${item.id}`}
                   style={
-                    item.checked ? { textDecoration: "line-through" } : null
+                    item.checked ? { textDecoration: "line-through" } : undefined
                   }
                   className="text-white py-3 tracking-wider initial uppercase"
                 >

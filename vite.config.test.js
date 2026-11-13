@@ -29,7 +29,7 @@ describe("Vite deployment configuration", () => {
   test("uses one prompt-driven custom service worker", () => {
     expect(pwaOptions).toMatchObject({
       strategies: "injectManifest",
-      filename: "service-worker.js",
+      filename: "service-worker.ts",
       registerType: "prompt",
       injectRegister: null,
       manifest: {

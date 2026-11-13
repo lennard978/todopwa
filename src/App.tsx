@@ -1,17 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactElement,
+} from "react";
 import Hero from "./components/Hero";
 import { List } from "./components/List";
 import { Logo } from "./components/Logo";
 import { v4 as uuidv4 } from "uuid";
+import { isTaskArray, type Task } from "./types";
 
 const STORAGE_KEY = "items";
 
-const loadStoredItems = () => {
-  let storedItems;
+interface StoredState {
+  items: Task[];
+  canPersist: boolean;
+  warning: string | null;
+}
+
+const loadStoredItems = (): StoredState => {
+  let storedItems: string | null;
 
   try {
     storedItems = window.localStorage.getItem(STORAGE_KEY);
-  } catch (error) {
+  } catch {
     return {
       items: [],
       canPersist: false,
@@ -25,14 +39,14 @@ const loadStoredItems = () => {
   }
 
   try {
-    const parsedItems = JSON.parse(storedItems);
+    const parsedItems: unknown = JSON.parse(storedItems);
 
-    if (!Array.isArray(parsedItems)) {
-      throw new TypeError("Stored tasks must be an array");
+    if (!isTaskArray(parsedItems)) {
+      throw new TypeError("Stored tasks must be an array of task records");
     }
 
     return { items: parsedItems, canPersist: true, warning: null };
-  } catch (error) {
+  } catch {
     return {
       items: [],
       canPersist: false,
@@ -42,16 +56,21 @@ const loadStoredItems = () => {
   }
 };
 
-const App = () => {
+const App = (): ReactElement => {
   const [text, setText] = useState("");
   const [storedState] = useState(loadStoredItems);
   const [items, setItems] = useState(() => storedState.items);
   const [storageWarning, setStorageWarning] = useState(storedState.warning);
-  const skipInitialWrite = useRef(true);
+  const itemsChanged = useRef(false);
   const submissionPending = useRef(false);
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  const updateItems = (updater: (currentItems: Task[]) => Task[]): void => {
+    itemsChanged.current = true;
+    setItems(updater);
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
     const title = text.trim();
 
     if (!title || submissionPending.current) {
@@ -59,32 +78,36 @@ const App = () => {
     }
 
     submissionPending.current = true;
-    const newItems = {
+    const newItem: Task = {
       id: uuidv4(),
       checked: false,
       title,
     };
-    setItems((currentItems) => [newItems, ...currentItems]);
+    updateItems((currentItems) => [newItem, ...currentItems]);
     setText("");
   };
 
-  const deleteItem = (id) => {
-    setItems((currentItems) =>
+  const handleTextChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    setText(event.target.value);
+  };
+
+  const deleteItem = (id: string): void => {
+    updateItems((currentItems) =>
       currentItems.filter((item) => item.id !== id)
     );
   };
 
-  const checkedItem = (id) => {
-    setItems((currentItems) =>
+  const checkedItem = (id: string): void => {
+    updateItems((currentItems) =>
       currentItems.map((item) =>
         item.id === id ? { ...item, checked: !item.checked } : item
       )
     );
   };
 
-  const clearItems = () => {
+  const clearItems = (): void => {
     if (window.confirm("Clear all tasks? This cannot be undone.")) {
-      setItems(() => []);
+      updateItems(() => []);
     }
   };
 
@@ -93,8 +116,7 @@ const App = () => {
   }, [text]);
 
   useEffect(() => {
-    if (skipInitialWrite.current) {
-      skipInitialWrite.current = false;
+    if (!itemsChanged.current) {
       return;
     }
 
@@ -102,10 +124,12 @@ const App = () => {
       return;
     }
 
+    itemsChanged.current = false;
+
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
       setStorageWarning(null);
-    } catch (error) {
+    } catch {
       setStorageWarning(
         "Your changes could not be saved to this browser. They are available only until this page is closed or reloaded."
       );
@@ -141,7 +165,7 @@ const App = () => {
             className="py-2 px-5 rounded-lg bg-gray-700 text-white tracking-wide"
             autoComplete="off"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={handleTextChange}
           />
         </form>
 

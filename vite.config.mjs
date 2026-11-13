@@ -7,7 +7,7 @@ export const PRODUCTION_BASE = "/todopwa/";
 export const pwaOptions = {
   strategies: "injectManifest",
   srcDir: "src",
-  filename: "service-worker.js",
+  filename: "service-worker.ts",
   registerType: "prompt",
   injectRegister: null,
   includeAssets: ["favicon.ico", "logo192.png", "logo512.png"],
@@ -54,7 +54,7 @@ export const createViteConfig = ({ command, isPreview = false }) => ({
   test: {
     environment: "jsdom",
     globals: true,
-    setupFiles: "./src/setupTests.js",
+    setupFiles: "./src/setupTests.ts",
     css: true,
   },
 });

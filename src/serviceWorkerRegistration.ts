@@ -1,9 +1,17 @@
 import { registerSW } from "virtual:pwa-register";
 
-export function register() {
-  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) {
+let registrationStarted = false;
+
+export function register(): void {
+  if (
+    registrationStarted ||
+    !import.meta.env.PROD ||
+    !("serviceWorker" in navigator)
+  ) {
     return;
   }
+
+  registrationStarted = true;
 
   const updateServiceWorker = registerSW({
     onNeedRefresh() {
@@ -24,12 +32,12 @@ export function register() {
   });
 }
 
-export function unregister() {
+export function unregister(): void {
   if (!("serviceWorker" in navigator)) {
     return;
   }
 
   navigator.serviceWorker.ready
     .then((registration) => registration.unregister())
-    .catch((error) => console.error(error));
+    .catch((error: unknown) => console.error(error));
 }

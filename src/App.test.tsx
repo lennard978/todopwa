@@ -1,53 +1,89 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
+import type { Mock, MockInstance } from "vitest";
 import App from "./App";
-import { v4 as uuidv4 } from "uuid";
+import { isTaskArray, type Task } from "./types";
 
+const mockedUuid = vi.hoisted(() => vi.fn<() => string>());
 vi.mock("uuid", () => ({
-  v4: vi.fn(),
+  v4: mockedUuid,
 }));
 
-const existingTasks = [
-  { id: "active-id", checked: false, title: "Active task" },
-  { id: "completed-id", checked: true, title: "Completed task" },
-];
+const activeTask: Task = {
+  id: "active-id",
+  checked: false,
+  title: "Active task",
+};
+const completedTask: Task = {
+  id: "completed-id",
+  checked: true,
+  title: "Completed task",
+};
+const existingTasks: Task[] = [activeTask, completedTask];
 
-const createStorageMock = () => {
-  let values = {};
+interface StorageMock extends Storage {
+  clear: Mock<Storage["clear"]>;
+  getItem: Mock<Storage["getItem"]>;
+  key: Mock<Storage["key"]>;
+  removeItem: Mock<Storage["removeItem"]>;
+  setItem: Mock<Storage["setItem"]>;
+}
+
+const createStorageMock = (): StorageMock => {
+  let values: Record<string, string> = {};
 
   return {
-    getItem: vi.fn((key) =>
-      Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null
+    getItem: vi.fn((key: string) =>
+      Object.prototype.hasOwnProperty.call(values, key)
+        ? (values[key] ?? null)
+        : null
     ),
-    setItem: vi.fn((key, value) => {
+    setItem: vi.fn((key: string, value: string) => {
       values[key] = String(value);
     }),
-    removeItem: vi.fn((key) => {
-      delete values[key];
+    removeItem: vi.fn((key: string) => {
+      Reflect.deleteProperty(values, key);
     }),
     clear: vi.fn(() => {
       values = {};
     }),
-    key: vi.fn((index) => Object.keys(values)[index] ?? null),
+    key: vi.fn((index: number) => Object.keys(values)[index] ?? null),
     get length() {
       return Object.keys(values).length;
     },
   };
 };
 
-let storage;
-let confirmClear;
+let storage: StorageMock;
+let confirmClear: MockInstance<typeof window.confirm>;
 
-const seedTasks = (tasks) => {
+const seedTasks = (tasks: Task[]): void => {
   storage.setItem("items", JSON.stringify(tasks));
 };
 
-const getTaskInput = () =>
+const getTaskInput = (): HTMLInputElement =>
   screen.getByRole("textbox", { name: /add a task/i });
 
-const submitTask = (title) => {
+const submitTask = (title: string): void => {
   const input = getTaskInput();
   fireEvent.change(input, { target: { value: title } });
   fireEvent.submit(screen.getByRole("form", { name: /add task form/i }));
+};
+
+const readStoredTasks = (): Task[] => {
+  const storedValue = storage.getItem("items");
+
+  if (storedValue === null) {
+    throw new Error("Expected the task storage value to exist.");
+  }
+
+  const parsedValue: unknown = JSON.parse(storedValue);
+
+  if (!isTaskArray(parsedValue)) {
+    throw new TypeError("Expected stored tasks to match the task schema.");
+  }
+
+  return parsedValue;
 };
 
 beforeEach(() => {
@@ -56,7 +92,7 @@ beforeEach(() => {
     configurable: true,
     value: storage,
   });
-  uuidv4.mockReset();
+  mockedUuid.mockReset();
   confirmClear = vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
@@ -89,26 +125,39 @@ describe("task behavior", () => {
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
+  test("does not write stored tasks when Strict Mode replays mount effects", () => {
+    seedTasks(existingTasks);
+    storage.setItem.mockClear();
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>
+    );
+
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
   test("creates a trimmed task with the existing schema", () => {
-    uuidv4.mockReturnValueOnce("new-id");
+    mockedUuid.mockReturnValueOnce("new-id");
     render(<App />);
 
     submitTask("  New task  ");
 
     expect(screen.getByText("New task")).toBeInTheDocument();
-    expect(JSON.parse(storage.getItem("items"))).toEqual([
+    expect(readStoredTasks()).toEqual([
       { id: "new-id", checked: false, title: "New task" },
     ]);
   });
 
   test("completes and reopens a task while preserving its ID", () => {
-    seedTasks([existingTasks[0]]);
+    seedTasks([activeTask]);
     render(<App />);
 
     const checkbox = screen.getByRole("checkbox", { name: "Active task" });
     fireEvent.click(checkbox);
     expect(checkbox).toBeChecked();
-    expect(JSON.parse(storage.getItem("items"))[0]).toEqual({
+    expect(readStoredTasks()[0]).toEqual({
       id: "active-id",
       checked: true,
       title: "Active task",
@@ -116,7 +165,7 @@ describe("task behavior", () => {
 
     fireEvent.click(checkbox);
     expect(checkbox).not.toBeChecked();
-    expect(JSON.parse(storage.getItem("items"))[0].id).toBe("active-id");
+    expect(readStoredTasks()[0]?.id).toBe("active-id");
   });
 
   test("deletes only the selected task", () => {
@@ -129,7 +178,7 @@ describe("task behavior", () => {
 
     expect(screen.queryByText("Active task")).not.toBeInTheDocument();
     expect(screen.getByText("Completed task")).toBeInTheDocument();
-    expect(JSON.parse(storage.getItem("items"))).toEqual([existingTasks[1]]);
+    expect(readStoredTasks()).toEqual([completedTask]);
   });
 
   test("requires confirmation before clearing all tasks", () => {
@@ -140,17 +189,17 @@ describe("task behavior", () => {
     const clearButton = screen.getByRole("button", { name: /clear list/i });
     fireEvent.click(clearButton);
     expect(screen.getByText("Active task")).toBeInTheDocument();
-    expect(JSON.parse(storage.getItem("items"))).toEqual(existingTasks);
+    expect(readStoredTasks()).toEqual(existingTasks);
 
     fireEvent.click(clearButton);
     expect(screen.queryByText("Active task")).not.toBeInTheDocument();
     expect(screen.queryByText("Completed task")).not.toBeInTheDocument();
-    expect(JSON.parse(storage.getItem("items"))).toEqual([]);
+    expect(readStoredTasks()).toEqual([]);
     expect(confirmClear).toHaveBeenCalledTimes(2);
   });
 
   test("persists a created task across an app remount", () => {
-    uuidv4.mockReturnValueOnce("persisted-id");
+    mockedUuid.mockReturnValueOnce("persisted-id");
     const { unmount } = render(<App />);
     submitTask("Persisted task");
     unmount();
@@ -165,7 +214,7 @@ describe("task behavior", () => {
 
   test("keeps existing order and prepends newly created tasks", () => {
     seedTasks(existingTasks);
-    uuidv4.mockReturnValueOnce("new-id");
+    mockedUuid.mockReturnValueOnce("new-id");
     render(<App />);
 
     submitTask("Newest task");
@@ -183,12 +232,12 @@ describe("task behavior", () => {
     submitTask("   \t  ");
 
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(uuidv4).not.toHaveBeenCalled();
+    expect(mockedUuid).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
   test("prevents duplicate submissions from the same input event cycle", () => {
-    uuidv4.mockReturnValue("single-id");
+    mockedUuid.mockReturnValue("single-id");
     render(<App />);
     const input = getTaskInput();
     fireEvent.change(input, { target: { value: "Only once" } });
@@ -200,8 +249,8 @@ describe("task behavior", () => {
     });
 
     expect(screen.getAllByText("Only once")).toHaveLength(1);
-    expect(uuidv4).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(storage.getItem("items"))).toHaveLength(1);
+    expect(mockedUuid).toHaveBeenCalledTimes(1);
+    expect(readStoredTasks()).toHaveLength(1);
   });
 
   test("counts only active tasks as items left", () => {
@@ -220,7 +269,7 @@ describe("storage recovery", () => {
   test("preserves malformed JSON and warns that it cannot be loaded or saved", () => {
     const malformedValue = '{"id":';
     storage.setItem("items", malformedValue);
-    uuidv4.mockReturnValueOnce("memory-only-id");
+    mockedUuid.mockReturnValueOnce("memory-only-id");
     render(<App />);
 
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -244,11 +293,26 @@ describe("storage recovery", () => {
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
 
+  test("preserves arrays containing invalid task records", () => {
+    const invalidArrayValue = JSON.stringify([
+      { id: "invalid-id", checked: "false", title: "Invalid task" },
+    ]);
+    storage.setItem("items", invalidArrayValue);
+
+    render(<App />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /stored data is invalid/i
+    );
+    expect(storage.getItem("items")).toBe(invalidArrayValue);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
   test("handles localStorage read exceptions without attempting a write", () => {
     storage.getItem.mockImplementation(() => {
       throw new Error("Storage access denied");
     });
-    uuidv4.mockReturnValueOnce("memory-only-id");
+    mockedUuid.mockReturnValueOnce("memory-only-id");
     render(<App />);
 
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -261,7 +325,7 @@ describe("storage recovery", () => {
   });
 
   test("handles localStorage write exceptions and keeps the task in memory", () => {
-    uuidv4.mockReturnValueOnce("unsaved-id");
+    mockedUuid.mockReturnValueOnce("unsaved-id");
     storage.setItem.mockImplementation(() => {
       throw new Error("Storage quota exceeded");
     });

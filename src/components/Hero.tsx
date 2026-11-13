@@ -1,6 +1,7 @@
 import back from "../back.jpg";
+import type { ReactElement } from "react";
 
-const Hero = () => {
+const Hero = (): ReactElement => {
   return (
     <>
       <section className="hero">
