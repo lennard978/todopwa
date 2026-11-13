@@ -1,4 +1,5 @@
 import { registerSW } from "virtual:pwa-register";
+import { isUpdateBlocked } from "./serviceWorkerUpdateGuard";
 
 let registrationStarted = false;
 
@@ -15,8 +16,14 @@ export function register(): void {
 
   const updateServiceWorker = registerSW({
     onNeedRefresh() {
+      if (isUpdateBlocked()) {
+        window.alert(
+          "A Todo update is ready, but a storage migration is in progress. Finish or cancel the migration, close other Todo tabs, then reload to update safely."
+        );
+        return;
+      }
       const shouldUpdate = window.confirm(
-        "A new version of Todo is available. Update now?"
+        "A new version of Todo is available. Close other Todo tabs before updating to avoid stale writes. Update now?"
       );
 
       if (shouldUpdate) {

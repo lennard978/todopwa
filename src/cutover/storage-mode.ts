@@ -58,6 +58,21 @@ export const restoringStorageMode = (): StorageModeState =>
 const recoveryState = (message: string, fingerprint: string | null = null): StorageModeState =>
   state("recovery-required", fingerprint, message);
 
+export function initialStorageMode(
+  storage: CutoverStateStorage,
+  key = CUTOVER_STATE_KEY
+): StorageModeState {
+  try {
+    return storage.getItem(key) === null
+      ? legacyStorageMode()
+      : restoringStorageMode();
+  } catch (error) {
+    return recoveryState(
+      `Cutover status could not be read (${storageErrorName(error)}). Legacy data remains unchanged.`
+    );
+  }
+}
+
 const hasFingerprint = (value: string | null): value is string =>
   typeof value === "string" && value.length === 64 && /^[a-f0-9]+$/.test(value);
 

@@ -308,19 +308,19 @@ describe("storage recovery", () => {
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
 
-  test("handles localStorage read exceptions without attempting a write", () => {
+  test("blocks editing when storage authority cannot be read", async () => {
     storage.getItem.mockImplementation(() => {
       throw new Error("Storage access denied");
     });
-    mockedUuid.mockReturnValueOnce("memory-only-id");
     render(<App />);
 
     expect(screen.getByRole("alert")).toHaveTextContent(
       /could not be accessed/i
     );
-    submitTask("Memory only task");
-
-    expect(screen.getByText("Memory only task")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Storage recovery required" })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /add a task/i })).not.toBeInTheDocument();
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
