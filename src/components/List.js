@@ -1,22 +1,25 @@
 import { IoClose } from "react-icons/io5";
-export const List = ({ items, setItems, deleteItem, checkedItem }) => {
+export const List = ({ items, deleteItem, checkedItem, clearItems }) => {
+  const remainingItems = items.filter((item) => !item.checked).length;
+
   return (
     <>
       {items.length !== 0 && (
         <article>
           <ul className="bg-gray-700 mx-5 rounded-lg mt-10 sm:max-w-xl sm:mx-auto">
             {items.map((item) => (
-              <ul
+              <li
                 key={item.id}
                 className="todo-list flex items-center px-5 justify-between  border-b border-gray-600"
               >
                 <input
+                  id={`task-${item.id}`}
                   onChange={() => checkedItem(item.id)}
                   type="checkbox"
                   checked={item.checked}
                 />
                 <label
-                  onClick={() => checkedItem(item.id)}
+                  htmlFor={`task-${item.id}`}
                   style={
                     item.checked ? { textDecoration: "line-through" } : null
                   }
@@ -24,27 +27,33 @@ export const List = ({ items, setItems, deleteItem, checkedItem }) => {
                 >
                   {item.title}
                 </label>
-                <button onClick={() => deleteItem(item.id)} className="text-xl">
-                  <IoClose className="text-red-400" />
+                <button
+                  type="button"
+                  aria-label={`Delete ${item.title}`}
+                  onClick={() => deleteItem(item.id)}
+                  className="text-xl"
+                >
+                  <IoClose
+                    aria-hidden="true"
+                    focusable="false"
+                    className="text-red-400"
+                  />
                 </button>
-              </ul>
+              </li>
             ))}
 
-            <ul className="flex items-center justify-between px-5 py-3">
-              <li>
-                <p className="text-sm text-gray-400">
-                  {items.length} items left
-                </p>
-              </li>
-              <li>
-                <button
-                  className="text-sm text-gray-400"
-                  onClick={() => setItems([])}
-                >
-                  clear list
-                </button>
-              </li>
-            </ul>
+            <li className="flex items-center justify-between px-5 py-3">
+              <p aria-live="polite" className="text-sm text-gray-400">
+                {remainingItems} {remainingItems === 1 ? "item" : "items"} left
+              </p>
+              <button
+                type="button"
+                className="text-sm text-gray-400"
+                onClick={clearItems}
+              >
+                clear list
+              </button>
+            </li>
           </ul>
         </article>
       )}

@@ -4,7 +4,7 @@ const Hero = () => {
   return (
     <>
       <section className="hero">
-        <img src={back} alt="Dark color of universe" />
+        <img src={back} alt="" aria-hidden="true" />
       </section>
     </>
   );
