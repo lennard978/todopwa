@@ -1,5 +1,7 @@
 export const CUTOVER_STATE_KEY = "todopwa:development-cutover-state:v1";
 export const CUTOVER_METADATA_VERSION = 1 as const;
+const RESTORING_MESSAGE =
+  "Stored cutover status is being verified before any storage mode is enabled.";
 
 export type StorageModePhase = "legacy" | "migration-preview" | "migration-confirmation" | "migration-execution" | "migration-verification" | "indexeddb-active" | "recovery-required";
 
@@ -53,7 +55,10 @@ const state = (
 export const legacyStorageMode = (): StorageModeState => state("legacy", null, null);
 
 export const restoringStorageMode = (): StorageModeState =>
-  state("recovery-required", null, "Stored cutover status is being verified before any storage mode is enabled.");
+  state("recovery-required", null, RESTORING_MESSAGE);
+
+export const isRestoringStorageMode = (value: StorageModeState): boolean =>
+  value.phase === "recovery-required" && value.message === RESTORING_MESSAGE;
 
 const recoveryState = (message: string, fingerprint: string | null = null): StorageModeState =>
   state("recovery-required", fingerprint, message);

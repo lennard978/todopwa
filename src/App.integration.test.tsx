@@ -180,3 +180,44 @@ it("blocks service-worker activation while a migration phase is active", async (
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(isUpdateBlocked()).toBe(false));
 });
+
+it("loads the migration runtime only after an explicit legacy action", async () => {
+  const harness = createRuntime(storage);
+  const loadRuntime = vi.fn().mockResolvedValue(harness.runtime);
+  render(<App loadRuntime={loadRuntime} />);
+
+  expect(screen.getByRole("checkbox", { name: "Legacy task" })).toBeInTheDocument();
+  expect(loadRuntime).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Preview storage upgrade" }));
+  expect(await screen.findByRole("heading", { name: "Migration preview" })).toBeInTheDocument();
+  expect(loadRuntime).toHaveBeenCalledTimes(1);
+});
+
+it("loads and verifies the runtime before restoring IndexedDB-active mode", async () => {
+  storage.setItem(CUTOVER_STATE_KEY, JSON.stringify({
+    version: 1,
+    phase: "indexeddb-active",
+    fingerprint,
+    message: null,
+    activationVerified: true,
+  }));
+  const harness = createRuntime(storage);
+  const loadRuntime = vi.fn().mockResolvedValue(harness.runtime);
+  render(<App loadRuntime={loadRuntime} />);
+
+  expect(screen.queryByRole("textbox", { name: "Add a task" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("checkbox", { name: "Legacy task" })).toBeInTheDocument();
+  expect(loadRuntime).toHaveBeenCalledTimes(1);
+  expect(harness.verifyMock).toHaveBeenCalledWith(fingerprint);
+});
+
+it("enters non-editable recovery when the migration runtime cannot load", async () => {
+  const loadRuntime = vi.fn().mockRejectedValue(new Error("chunk unavailable"));
+  render(<App loadRuntime={loadRuntime} />);
+  fireEvent.click(screen.getByRole("button", { name: "Preview storage upgrade" }));
+
+  expect(await screen.findByRole("heading", { name: "Storage recovery required" })).toBeInTheDocument();
+  expect(screen.getByText(/chunk unavailable/i)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Add a task" })).not.toBeInTheDocument();
+  expect(storage.getItem("items")).toBe(rawLegacy);
+});

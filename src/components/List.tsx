@@ -1,4 +1,3 @@
-import { IoClose } from "react-icons/io5";
 import type { ReactElement } from "react";
 import type { Task } from "../types";
 
@@ -48,11 +47,12 @@ export const List = ({
                   onClick={() => deleteItem(item.id)}
                   className="text-xl"
                 >
-                  <IoClose
+                  <span
                     aria-hidden="true"
-                    focusable="false"
                     className="text-red-400"
-                  />
+                  >
+                    ×
+                  </span>
                 </button>
               </li>
             ))}

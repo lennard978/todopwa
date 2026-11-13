@@ -1,22 +1,34 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import Hero from "./components/Hero";
+import { DynamicImportBoundary } from "./components/DynamicImportBoundary";
 import { List } from "./components/List";
 import { Logo } from "./components/Logo";
-import { StorageMigrationPanel } from "./components/StorageMigrationPanel";
 import {
-  CUTOVER_STATE_KEY, initialStorageMode, persistStorageMode, restoreStorageMode,
+  CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, persistStorageMode, restoreStorageMode,
   transitionStorageMode, type StorageModeEvent, type StorageModeState,
 } from "./cutover/storage-mode";
-import { StorageError } from "./data/errors";
 import type { Task as IndexedTask } from "./data/models";
 import type { MigrationPreview, MigrationRecoveryReport } from "./data/migration-controller";
-import { createProductionStorageRuntime, type ProductionStorageRuntime } from "./production-storage";
+import type { ProductionStorageRuntime } from "./production-storage";
 import { setUpdateBlocked } from "./serviceWorkerUpdateGuard";
 import { isTaskArray, type Task } from "./types";
 
 const STORAGE_KEY = "items";
-interface AppProps { runtime?: ProductionStorageRuntime; }
+const LazyStorageMigrationPanel = lazy(() =>
+  import("./components/StorageMigrationPanel").then((module) => ({
+    default: module.StorageMigrationPanel,
+  }))
+);
+const loadDefaultRuntime = async (): Promise<ProductionStorageRuntime> => {
+  const module = await import("./production-storage");
+  return module.createProductionStorageRuntime(window.localStorage);
+};
+
+interface AppProps {
+  runtime?: ProductionStorageRuntime;
+  loadRuntime?: () => Promise<ProductionStorageRuntime>;
+}
 interface StoredState { items: Task[]; canPersist: boolean; warning: string | null; }
 
 const loadStoredItems = (): StoredState => {
@@ -37,15 +49,21 @@ const loadStoredItems = (): StoredState => {
 };
 
 const errorMessage = (error: unknown): string =>
-  error instanceof StorageError || error instanceof Error ? error.message : "An unknown local storage error occurred.";
+  error instanceof Error ? error.message : "An unknown local storage error occurred.";
+const isStorageConflict = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "conflict";
 const migrationInProgress = (phase: StorageModeState["phase"]): boolean =>
   phase === "migration-preview" || phase === "migration-confirmation" ||
   phase === "migration-execution" || phase === "migration-verification";
 
-const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
-  const [runtime] = useState(() => suppliedRuntime ?? createProductionStorageRuntime(window.localStorage));
-  const [mode, setMode] = useState(() => initialStorageMode(runtime.stateStorage));
-  const [restoring, setRestoring] = useState(mode.phase !== "legacy");
+const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement => {
+  const stateStorage = suppliedRuntime?.stateStorage ?? window.localStorage;
+  const [runtime, setRuntime] = useState<ProductionStorageRuntime | null>(suppliedRuntime ?? null);
+  const runtimeRef = useRef<ProductionStorageRuntime | null>(suppliedRuntime ?? null);
+  const runtimePromise = useRef<Promise<ProductionStorageRuntime> | null>(null);
+  const [mode, setMode] = useState(() => initialStorageMode(stateStorage));
+  const [restoring, setRestoring] = useState(isRestoringStorageMode(mode));
+  const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
   const [recovery, setRecovery] = useState<MigrationRecoveryReport | null>(null);
   const [text, setText] = useState("");
@@ -55,17 +73,57 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
   const [storageWarning, setStorageWarning] = useState(storedState.warning);
   const itemsChanged = useRef(false);
   const submissionPending = useRef(false);
-  const requiresInitialRestore = useRef(mode.phase !== "legacy");
+  const requiresInitialRestore = useRef(isRestoringStorageMode(mode));
+
+  const enterRecovery = useCallback((message: string): void => {
+    setMode((current) => {
+      const next = transitionStorageMode(current, { type: "migration-failed", message });
+      const persisted = persistStorageMode(stateStorage, next);
+      return persisted.ok ? next : persisted.recovery;
+    });
+    setRestoring(false);
+  }, [stateStorage]);
+
+  const ensureRuntime = useCallback(async (): Promise<ProductionStorageRuntime> => {
+    if (runtimeRef.current) return runtimeRef.current;
+    if (!runtimePromise.current) {
+      setRuntimeLoading(true);
+      const loader = loadRuntime ?? loadDefaultRuntime;
+      runtimePromise.current = loader().then((loaded) => {
+        runtimeRef.current = loaded;
+        setRuntime(loaded);
+        return loaded;
+      });
+    }
+    try {
+      return await runtimePromise.current;
+    } catch (error) {
+      runtimePromise.current = null;
+      enterRecovery(`Required local storage code could not be loaded: ${errorMessage(error)}. No storage mode was activated.`);
+      throw error;
+    } finally {
+      setRuntimeLoading(false);
+    }
+  }, [enterRecovery, loadRuntime]);
 
   useEffect(() => {
     let current = true;
     const restore = (): void => {
       setRestoring(true);
-      void restoreStorageMode(runtime.stateStorage, runtime.verifyActivation).then((restored) => {
-        if (!current) return;
-        setMode(restored);
+      const initial = initialStorageMode(stateStorage);
+      if (!isRestoringStorageMode(initial)) {
+        setMode(initial);
         setRestoring(false);
-      });
+        return;
+      }
+      void ensureRuntime()
+        .then((loaded) => restoreStorageMode(stateStorage, loaded.verifyActivation))
+        .then((restored) => {
+          if (!current) return;
+          setMode(restored);
+          setRestoring(false);
+        })
+        .catch(() => undefined);
     };
     if (requiresInitialRestore.current) restore();
     const handleStorage = (event: StorageEvent): void => {
@@ -76,7 +134,7 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
       current = false;
       window.removeEventListener("storage", handleStorage);
     };
-  }, [runtime]);
+  }, [ensureRuntime, stateStorage]);
 
   useEffect(() => {
     setUpdateBlocked(() => migrationInProgress(mode.phase));
@@ -84,7 +142,7 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
   }, [mode.phase]);
 
   useEffect(() => {
-    if (mode.phase !== "indexeddb-active" || restoring) return;
+    if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
     return runtime.adapter.observe(setIndexedItems, (error) => {
       setStorageWarning(`IndexedDB update failed: ${error.message}`);
     });
@@ -106,7 +164,7 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
   const dispatch = (event: StorageModeEvent): void => {
     setMode((current) => {
       const next = transitionStorageMode(current, event);
-      const persisted = persistStorageMode(runtime.stateStorage, next);
+      const persisted = persistStorageMode(stateStorage, next);
       return persisted.ok ? next : persisted.recovery;
     });
   };
@@ -130,7 +188,7 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
       await action();
       setStorageWarning(null);
     } catch (error) {
-      setStorageWarning(error instanceof StorageError && error.code === "conflict"
+      setStorageWarning(isStorageConflict(error)
         ? "This task changed in another tab. The current IndexedDB list was reloaded without overwriting it."
         : errorMessage(error));
     }
@@ -141,6 +199,11 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
     const title = text.trim();
     if (!title || submissionPending.current) return;
     submissionPending.current = true;
+    if (!runtime) {
+      submissionPending.current = false;
+      enterRecovery("IndexedDB code is unavailable. Editing remains disabled.");
+      return;
+    }
     void runIndexedAction(() => runtime.adapter.create(title)).finally(() => {
       setText("");
       submissionPending.current = false;
@@ -151,7 +214,8 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
     dispatch({ type: "preview-requested" });
     setStorageWarning(null);
     try {
-      const result = await runtime.controller.preview();
+      const loaded = await ensureRuntime();
+      const result = await loaded.controller.preview();
       if (result.status === "no-source") {
         dispatch({ type: "recover-to-legacy" });
         setStorageWarning("No legacy localStorage task source was found.");
@@ -168,7 +232,8 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
     if (!preview) return;
     dispatch({ type: "confirmed", fingerprint: preview.fingerprint });
     try {
-      const result = await runtime.controller.confirmAndExecute({ confirmed: true, previewFingerprint: preview.fingerprint });
+      const loaded = await ensureRuntime();
+      const result = await loaded.controller.confirmAndExecute({ confirmed: true, previewFingerprint: preview.fingerprint });
       if (result.status === "preview-stale") {
         dispatch({ type: "migration-failed", message: "Legacy tasks changed after preview. Create a new preview before retrying." });
         return;
@@ -202,7 +267,7 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
-    if (task) void runIndexedAction(() => runtime.adapter.delete(task));
+    if (task && runtime) void runIndexedAction(() => runtime.adapter.delete(task));
   };
 
   const checkedItem = (id: string): void => {
@@ -211,13 +276,13 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
-    if (task) void runIndexedAction(() => runtime.adapter.toggle(task));
+    if (task && runtime) void runIndexedAction(() => runtime.adapter.toggle(task));
   };
 
   const clearItems = (): void => {
     if (!window.confirm("Clear all tasks? This cannot be undone.")) return;
     if (mode.phase === "legacy") updateLegacyItems(() => []);
-    else void runIndexedAction(() => runtime.adapter.clear(indexedItems));
+    else if (runtime) void runIndexedAction(() => runtime.adapter.clear(indexedItems));
   };
 
   return (
@@ -225,18 +290,37 @@ const App = ({ runtime: suppliedRuntime }: AppProps): ReactElement => {
       <Logo />
       <Hero />
       {storageWarning && <p role="alert" className="mx-5 mt-6 rounded-lg bg-red-900 p-3 text-sm text-white sm:mx-auto sm:max-w-xl">{storageWarning}</p>}
-      {restoring ? (
+      {restoring || runtimeLoading ? (
         <p role="status" className="mx-5 mt-6 rounded-lg bg-gray-800 p-4 text-white sm:mx-auto sm:max-w-xl">Verifying which local task store is authoritative…</p>
+      ) : mode.phase === "legacy" ? (
+        <aside className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl" aria-labelledby="storage-upgrade-title">
+          <h2 id="storage-upgrade-title" className="font-semibold text-white">Optional local storage upgrade</h2>
+          <p className="mt-2">Preview a one-time move to IndexedDB for stronger offline storage. Nothing is imported or activated automatically.</p>
+          <button type="button" className="mt-3 rounded-md border border-gray-400 px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-blue-300" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
+        </aside>
+      ) : mode.phase === "recovery-required" ? (
+        <aside className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl" aria-labelledby="storage-recovery-title">
+          <h2 id="storage-recovery-title" className="font-semibold text-white">Storage recovery required</h2>
+          <p className="mt-2">{mode.message ?? "Storage authority could not be verified."}</p>
+          <p className="mt-2">No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
+          <button type="button" className="mt-3 rounded-md border border-gray-400 px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-blue-300" onClick={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}>Use preserved legacy tasks</button>
+        </aside>
+      ) : mode.phase === "indexeddb-active" ? (
+        <p role="status" className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl">IndexedDB is verified and active.</p>
       ) : (
-        <StorageMigrationPanel
-          mode={mode}
-          preview={preview}
-          onPreview={() => void inspectAndPreview()}
-          onCancel={() => { setPreview(null); dispatch({ type: "cancelled" }); }}
-          onConfirm={() => void executeMigration()}
-          onActivate={activateIndexedDb}
-          onRecoverLegacy={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}
-        />
+        <DynamicImportBoundary onError={(error) => enterRecovery(`Storage controls could not be loaded: ${error.message}.`)}>
+          <Suspense fallback={<p role="status" className="mx-5 mt-6 rounded-lg bg-gray-800 p-4 text-white sm:mx-auto sm:max-w-xl">Loading storage controls…</p>}>
+            <LazyStorageMigrationPanel
+              mode={mode}
+              preview={preview}
+              onPreview={() => void inspectAndPreview()}
+              onCancel={() => { setPreview(null); dispatch({ type: "cancelled" }); }}
+              onConfirm={() => void executeMigration()}
+              onActivate={activateIndexedDb}
+              onRecoverLegacy={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}
+            />
+          </Suspense>
+        </DynamicImportBoundary>
       )}
       {editable && (
         <>
