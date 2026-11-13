@@ -1,10 +1,12 @@
-export interface Task {
+export interface LegacyTask {
   id: string;
   checked: boolean;
   title: string;
 }
 
-export function isTask(value: unknown): value is Task {
+export type Task = LegacyTask;
+
+export function isTask(value: unknown): value is LegacyTask {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -18,6 +20,6 @@ export function isTask(value: unknown): value is Task {
   );
 }
 
-export function isTaskArray(value: unknown): value is Task[] {
+export function isTaskArray(value: unknown): value is LegacyTask[] {
   return Array.isArray(value) && value.every(isTask);
 }
