@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TODOPWA Migration Verification Harness</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 70rem; }
+      button { margin-right: .75rem; padding: .65rem 1rem; }
+      #status { font-weight: 700; margin: 1rem 0; }
+      pre { background: #111827; color: #e5e7eb; padding: 1rem; overflow: auto; white-space: pre-wrap; }
+      .notice { border-left: .3rem solid #2563eb; padding-left: 1rem; }
+    </style>
+  </head>
+  <body>
+    <h1>TODOPWA Migration Verification Harness</h1>
+    <p class="notice">Localhost-only synthetic test harness. It is not imported by the production application.</p>
+    <button id="run" type="button">Run browser verification</button>
+    <button id="cleanup" type="button">Remove synthetic test data</button>
+    <div id="status" role="status">Ready</div>
+    <pre id="report" aria-label="Verification report">No verification run yet.</pre>
+    <script type="module" src="/src/data/browser-migration-harness.ts"></script>
+  </body>
+</html>
