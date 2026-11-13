@@ -42,7 +42,11 @@ const orderedEntityFields = {
 
 export const taskSchema: z.ZodType<Task> = z.object({
   ...orderedEntityFields,
-  title: z.string().trim().min(1).max(500),
+  title: z
+    .string()
+    .min(1)
+    .max(500)
+    .refine((title) => title.trim().length > 0, "Title cannot be whitespace only"),
   notes: z.string().max(20_000).nullable(),
   status: z.enum(["active", "completed", "cancelled"]),
   priority: z.union([

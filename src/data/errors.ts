@@ -6,6 +6,7 @@ export type StorageErrorCode =
   | "integrity"
   | "not-found"
   | "open-failed"
+  | "quota-exceeded"
   | "transaction-failed"
   | "validation-failed"
   | "write-failed";
@@ -94,6 +95,22 @@ export function toStorageError(error: unknown): StorageError {
     return new StorageError(
       "constraint",
       "A local database uniqueness constraint was violated.",
+      error
+    );
+  }
+
+  if (errorName === "QuotaExceededError") {
+    return new StorageError(
+      "quota-exceeded",
+      "The local database does not have enough storage space.",
+      error
+    );
+  }
+
+  if (errorName === "AbortError") {
+    return new StorageError(
+      "transaction-failed",
+      "The local database transaction was aborted.",
       error
     );
   }

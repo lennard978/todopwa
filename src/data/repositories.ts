@@ -59,6 +59,7 @@ export interface RepositoryDependencies {
 
 export interface EntityRepository<T extends EntityFields> {
   create(input: EntityCreateInput<T>): Promise<T>;
+  createPersisted(entity: T): Promise<T>;
   get(id: string): Promise<T | undefined>;
   list(options?: RepositoryListOptions): Promise<T[]>;
   update(
@@ -118,6 +119,19 @@ export class DexieEntityRepository<T extends EntityFields>
         deletedAt: null,
         deletionBatchId: null,
       });
+      await this.database.transaction("rw", this.database.tables, async () => {
+        await this.integrity.validate(this.table.name, candidate);
+        await this.table.add(candidate);
+      });
+      return candidate;
+    } catch (error) {
+      throw toStorageError(error);
+    }
+  }
+
+  async createPersisted(entity: T): Promise<T> {
+    try {
+      const candidate = this.parse(entity);
       await this.database.transaction("rw", this.database.tables, async () => {
         await this.integrity.validate(this.table.name, candidate);
         await this.table.add(candidate);
