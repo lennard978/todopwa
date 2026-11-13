@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import App from "./App";
 import { v4 as uuidv4 } from "uuid";
 
-jest.mock("uuid", () => ({
-  v4: jest.fn(),
+vi.mock("uuid", () => ({
+  v4: vi.fn(),
 }));
 
 const existingTasks = [
@@ -15,19 +15,19 @@ const createStorageMock = () => {
   let values = {};
 
   return {
-    getItem: jest.fn((key) =>
+    getItem: vi.fn((key) =>
       Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null
     ),
-    setItem: jest.fn((key, value) => {
+    setItem: vi.fn((key, value) => {
       values[key] = String(value);
     }),
-    removeItem: jest.fn((key) => {
+    removeItem: vi.fn((key) => {
       delete values[key];
     }),
-    clear: jest.fn(() => {
+    clear: vi.fn(() => {
       values = {};
     }),
-    key: jest.fn((index) => Object.keys(values)[index] ?? null),
+    key: vi.fn((index) => Object.keys(values)[index] ?? null),
     get length() {
       return Object.keys(values).length;
     },
@@ -57,11 +57,11 @@ beforeEach(() => {
     value: storage,
   });
   uuidv4.mockReset();
-  confirmClear = jest.spyOn(window, "confirm").mockReturnValue(true);
+  confirmClear = vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
 afterEach(() => {
-  jest.restoreAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("task behavior", () => {
