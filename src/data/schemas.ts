@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TASK_TITLE_LIMIT } from "../task-title";
 import type {
   ActivityEvent,
   ApplicationMetadata,
@@ -45,7 +46,7 @@ export const taskSchema: z.ZodType<Task> = z.object({
   title: z
     .string()
     .min(1)
-    .max(500)
+    .max(TASK_TITLE_LIMIT)
     .refine((title) => title.trim().length > 0, "Title cannot be whitespace only"),
   notes: z.string().max(20_000).nullable(),
   status: z.enum(["active", "completed", "cancelled"]),

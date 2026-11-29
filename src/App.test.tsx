@@ -150,12 +150,12 @@ describe("task behavior", () => {
     ]);
   });
 
-  test("completes and reopens a task while preserving its ID", () => {
+  test("completes and reopens a task while preserving its ID", async () => {
     seedTasks([activeTask]);
     render(<App />);
 
     const checkbox = screen.getByRole("checkbox", { name: "Active task" });
-    fireEvent.click(checkbox);
+    await act(async () => { checkbox.click(); });
     expect(checkbox).toBeChecked();
     expect(readStoredTasks()[0]).toEqual({
       id: "active-id",
@@ -163,7 +163,7 @@ describe("task behavior", () => {
       title: "Active task",
     });
 
-    fireEvent.click(checkbox);
+    await act(async () => { checkbox.click(); });
     expect(checkbox).not.toBeChecked();
     expect(readStoredTasks()[0]?.id).toBe("active-id");
   });
@@ -253,20 +253,20 @@ describe("task behavior", () => {
     expect(readStoredTasks()).toHaveLength(1);
   });
 
-  test("counts only active tasks as items left", () => {
+  test("counts only active tasks as items left", async () => {
     seedTasks(existingTasks);
     render(<App />);
 
     expect(screen.getByText("1 item left")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: "Active task" }));
-    expect(screen.getByText("0 items left")).toBeInTheDocument();
+    expect(await screen.findByText("0 items left")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: "Completed task" }));
-    expect(screen.getByText("1 item left")).toBeInTheDocument();
+    expect(await screen.findByText("1 item left")).toBeInTheDocument();
   });
 });
 
 describe("storage recovery", () => {
-  test("preserves malformed JSON and warns that it cannot be loaded or saved", () => {
+  test("preserves malformed JSON and warns that it cannot be loaded or saved", async () => {
     const malformedValue = '{"id":';
     storage.setItem("items", malformedValue);
     mockedUuid.mockReturnValueOnce("memory-only-id");
@@ -277,7 +277,7 @@ describe("storage recovery", () => {
     );
     submitTask("Memory only task");
 
-    expect(screen.getByText("Memory only task")).toBeInTheDocument();
+    expect(await screen.findByText("Memory only task")).toBeInTheDocument();
     expect(storage.getItem("items")).toBe(malformedValue);
   });
 
@@ -324,7 +324,7 @@ describe("storage recovery", () => {
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
-  test("handles localStorage write exceptions and keeps the task in memory", () => {
+  test("handles localStorage write exceptions and keeps the task in memory", async () => {
     mockedUuid.mockReturnValueOnce("unsaved-id");
     storage.setItem.mockImplementation(() => {
       throw new Error("Storage quota exceeded");
@@ -333,7 +333,7 @@ describe("storage recovery", () => {
 
     submitTask("Unsaved task");
 
-    expect(screen.getByText("Unsaved task")).toBeInTheDocument();
+    expect(await screen.findByText("Unsaved task")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(
       /could not be saved/i
     );

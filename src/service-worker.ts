@@ -45,9 +45,3 @@ registerRoute(
     plugins: [new ExpirationPlugin({ maxEntries: 50 })],
   })
 );
-
-self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
-});

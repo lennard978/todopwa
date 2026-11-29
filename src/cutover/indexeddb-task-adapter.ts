@@ -52,6 +52,10 @@ export class IndexedDbTaskAdapter {
     });
   }
 
+  rename(id: string, revision: number, title: string): Promise<Task> {
+    return this.repositories.tasks.update(id, revision, { title });
+  }
+
   delete(task: Task): Promise<Task> {
     return this.repositories.tasks.softDelete(task.id, task.revision);
   }

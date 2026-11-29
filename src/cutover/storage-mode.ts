@@ -120,8 +120,13 @@ export function transitionStorageMode(current: StorageModeState, event: StorageM
   }
 }
 
-function parsePersistedState(raw: string): StorageModeState | null {
-  const parsed: unknown = JSON.parse(raw);
+export function parsePersistedState(raw: string): StorageModeState | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
   const allowed = new Set(["version", "phase", "fingerprint", "message", "activationVerified"]);
@@ -164,12 +169,7 @@ export async function restoreStorageMode(
     return recoveryState(`Cutover status could not be read (${storageErrorName(error)}). Legacy data remains unchanged.`);
   }
   if (raw === null) return legacyStorageMode();
-  let persisted: StorageModeState | null;
-  try {
-    persisted = parsePersistedState(raw);
-  } catch {
-    persisted = null;
-  }
+  const persisted = parsePersistedState(raw);
   if (!persisted) return recoveryState("Cutover status is malformed, incomplete, or unsupported. No storage mode was activated.");
   if (persisted.phase === "migration-preview" || persisted.phase === "migration-confirmation") {
     return state("legacy", null, "The previous preview expired on reload. Inspect the unchanged legacy source and preview again.");

@@ -1,11 +1,25 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { IndexedDbTaskAdapter, TaskListener } from "./cutover/indexeddb-task-adapter";
 import { CUTOVER_STATE_KEY } from "./cutover/storage-mode";
+import { holdStorageAuthority, STORAGE_AUTHORITY_LOCK } from "./cutover/authority-coordinator";
 import type { Task as IndexedTask } from "./data/models";
 import type { LegacyMigrationController } from "./data/migration-controller";
 import type { ProductionStorageRuntime } from "./production-storage";
-import { isUpdateBlocked } from "./serviceWorkerUpdateGuard";
+import { isUpdateBlocked, setUpdateReady } from "./serviceWorkerUpdateGuard";
 import App from "./App";
+
+test("announces a waiting update without interrupting a task draft", async () => {
+  render(<App />);
+  const input = await screen.findByRole("textbox", { name: "Add a task" });
+  fireEvent.change(input, { target: { value: "Unsaved draft" } });
+  try {
+    act(() => setUpdateReady(true));
+    expect(screen.getByText(/close all Todo tabs and app windows/i)).toBeVisible();
+    expect(input).toHaveValue("Unsaved draft");
+  } finally {
+    act(() => setUpdateReady(false));
+  }
+});
 
 const fingerprint = "a".repeat(64);
 const rawLegacy = '[{"id":"legacy-id","checked":false,"title":"Legacy task"}]';
@@ -121,6 +135,7 @@ it("keeps legacy authoritative until preview, import, and activation are separat
   expect(await screen.findByRole("heading", { name: "Migration preview" })).toBeInTheDocument();
   expect(storage.getItem("items")).toBe(rawLegacy);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await navigator.locks.request(STORAGE_AUTHORITY_LOCK, { mode: "exclusive" }, () => undefined);
   expect(screen.getByRole("checkbox", { name: "Legacy task" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Preview storage upgrade" }));
@@ -162,8 +177,8 @@ it("enters recovery when the legacy source changes after preview", async () => {
   expect(storage.getItem("items")).toBe(rawLegacy);
 });
 
-it("blocks editing for malformed authority metadata and during migration", async () => {
-  storage.setItem(CUTOVER_STATE_KEY, '{"phase":"indexeddb-active"}');
+it.each(['{"phase":"indexeddb-active"}', '{broken'])("blocks editing for malformed authority metadata %s", async (metadata) => {
+  storage.setItem(CUTOVER_STATE_KEY, metadata);
   const harness = createRuntime(storage);
   render(<App runtime={harness.runtime} />);
   expect(await screen.findByRole("heading", { name: "Storage recovery required" })).toBeInTheDocument();
@@ -218,6 +233,55 @@ it("enters non-editable recovery when the migration runtime cannot load", async 
 
   expect(await screen.findByRole("heading", { name: "Storage recovery required" })).toBeInTheDocument();
   expect(screen.getByText(/chunk unavailable/i)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Add a task" })).not.toBeInTheDocument();
+  expect(storage.getItem("items")).toBe(rawLegacy);
+});
+
+it("a fresh tab waits for a live preview owner and then restores the unchanged legacy source", async () => {
+  const lease = await holdStorageAuthority(navigator.locks);
+  if (lease.status !== "completed") throw new Error("Expected a migration owner");
+  const bytes = JSON.stringify({ version: 1, phase: "migration-preview", fingerprint: null, activationVerified: false, message: null });
+  storage.setItem(CUTOVER_STATE_KEY, bytes);
+  const loadRuntime = vi.fn();
+  try {
+    render(<App loadRuntime={loadRuntime} />);
+    expect(await screen.findByText(/Storage is busy in another tab/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Legacy task" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Add a task" })).not.toBeInTheDocument();
+  } finally {
+    lease.value();
+  }
+  expect(await screen.findByRole("button", { name: "Edit Legacy task" })).toBeInTheDocument();
+  expect(storage.getItem(CUTOVER_STATE_KEY)).toBe(bytes);
+  expect(storage.getItem("items")).toBe(rawLegacy);
+  expect(loadRuntime).not.toHaveBeenCalled();
+});
+
+it("does not run a legacy task write or migration while another tab holds the lock", async () => {
+  const lease = await holdStorageAuthority(navigator.locks);
+  if (lease.status !== "completed") throw new Error("Expected a lock owner");
+  const harness = createRuntime(storage);
+  render(<App runtime={harness.runtime} />);
+  try {
+    fireEvent.click(screen.getByRole("checkbox", { name: "Legacy task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("busy in another tab");
+    expect(screen.getByRole("checkbox", { name: "Legacy task" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Preview storage upgrade" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Storage is busy"));
+    expect(harness.previewMock).not.toHaveBeenCalled();
+    expect(storage.getItem("items")).toBe(rawLegacy);
+    expect(storage.getItem(CUTOVER_STATE_KEY)).toBeNull();
+  } finally {
+    lease.value();
+  }
+});
+
+it("preserves read access and exposes no write controls without Web Locks", () => {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+  render(<App />);
+  expect(screen.getByRole("status")).toHaveTextContent("read-only");
+  expect(screen.getByRole("list", { name: "Saved tasks" })).toHaveTextContent("Legacy task");
+  expect(screen.queryByRole("button", { name: "Preview storage upgrade" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: "Add a task" })).not.toBeInTheDocument();
   expect(storage.getItem("items")).toBe(rawLegacy);
 });

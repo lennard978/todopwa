@@ -1,21 +1,30 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import Hero from "./components/Hero";
 import { AppShell, destinations, type Destination } from "./components/AppShell";
 import { DynamicImportBoundary } from "./components/DynamicImportBoundary";
 import { List } from "./components/List";
+import { TaskEditor, type EditResult } from "./components/TaskEditor";
+import { validateTaskTitle } from "./task-title";
+import { holdStorageAuthority, STORAGE_AUTHORITY_LOCK, withStorageAuthority } from "./cutover/authority-coordinator";
 import {
-  CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, persistStorageMode, restoreStorageMode,
+  CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, parsePersistedState, persistStorageMode, restoreStorageMode,
   transitionStorageMode, type StorageModeEvent, type StorageModeState,
 } from "./cutover/storage-mode";
 import type { Task as IndexedTask } from "./data/models";
 import type { MigrationPreview, MigrationRecoveryReport } from "./data/migration-controller";
 import type { ProductionStorageRuntime } from "./production-storage";
-import { setUpdateBlocked } from "./serviceWorkerUpdateGuard";
+import { isUpdateReady, setUpdateBlocked, subscribeToUpdate } from "./serviceWorkerUpdateGuard";
 import { isTaskArray, type Task } from "./types";
 import { useTheme } from "./theme";
 
 const STORAGE_KEY = "items";
+type EditSnapshot = {
+  task: Task;
+  revision: number | null;
+  authority: string | null;
+  generation: number;
+};
 const LazyStorageMigrationPanel = lazy(() =>
   import("./components/StorageMigrationPanel").then((module) => ({
     default: module.StorageMigrationPanel,
@@ -68,6 +77,16 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const runtimeRef = useRef<ProductionStorageRuntime | null>(suppliedRuntime ?? null);
   const runtimePromise = useRef<Promise<ProductionStorageRuntime> | null>(null);
   const [mode, setMode] = useState(() => initialStorageMode(stateStorage));
+  const modeRef = useRef(mode);
+  const publishMode = useCallback((next: StorageModeState) => {
+    modeRef.current = next;
+    setMode(next);
+  }, []);
+  const migrationRelease = useRef<(() => void) | null>(null);
+  const migrationStarting = useRef(false);
+  const migrationExecuting = useRef(false);
+  const mounted = useRef(false);
+  const [waiting, setWaiting] = useState(false);
   const [restoring, setRestoring] = useState(isRestoringStorageMode(mode));
   const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
@@ -78,20 +97,19 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
   const [storageWarning, setStorageWarning] = useState(storedState.warning);
   const [announcement, setAnnouncement] = useState("");
+  const [editor, setEditor] = useState<EditSnapshot | null>(null);
+  const [authorityGeneration, setAuthorityGeneration] = useState(0);
   const [destination, setDestination] = useState<Destination>(readDestination);
   const [theme, setTheme] = useTheme();
   const mutationPending = useRef(false);
   const submissionPending = useRef(false);
   const requiresInitialRestore = useRef(isRestoringStorageMode(mode));
+  const restoredPreview = useRef<string | null>(null);
 
   const enterRecovery = useCallback((message: string): void => {
-    setMode((current) => {
-      const next = transitionStorageMode(current, { type: "migration-failed", message });
-      const persisted = persistStorageMode(stateStorage, next);
-      return persisted.ok ? next : persisted.recovery;
-    });
+    publishMode(transitionStorageMode(modeRef.current, { type: "migration-failed", message }));
     setRestoring(false);
-  }, [stateStorage]);
+  }, [publishMode]);
 
   const ensureRuntime = useCallback(async (): Promise<ProductionStorageRuntime> => {
     if (runtimeRef.current) return runtimeRef.current;
@@ -116,39 +134,91 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   }, [enterRecovery, loadRuntime]);
 
   useEffect(() => {
+    mounted.current = true;
     let current = true;
+    let request = 0;
+    let wait: AbortController | undefined;
     const restore = (): void => {
+      if (migrationRelease.current) return;
+      wait?.abort();
+      const ticket = ++request;
+      restoredPreview.current = null;
       setRestoring(true);
       const initial = initialStorageMode(stateStorage);
       if (!isRestoringStorageMode(initial)) {
-        setMode(initial);
+        publishMode(initial);
+        setWaiting(false);
         setRestoring(false);
         return;
       }
-      void ensureRuntime()
-        .then((loaded) => restoreStorageMode(stateStorage, loaded.verifyActivation))
-        .then((restored) => {
-          if (!current) return;
-          setMode(restored);
+      let raw: string | null = null;
+      const snapshot = {
+        getItem: (key: string) => {
+          raw = stateStorage.getItem(key);
+          return raw;
+        },
+        setItem: stateStorage.setItem.bind(stateStorage),
+      };
+      void withStorageAuthority(navigator.locks, () => restoreStorageMode(snapshot, async (fingerprint) => {
+        const loaded = await ensureRuntime();
+        return loaded.verifyActivation(fingerprint);
+      }))
+        .then((outcome) => {
+          if (!current || ticket !== request) return;
+          if (outcome.status === "busy") {
+            setWaiting(true);
+            wait = new AbortController();
+            void navigator.locks.request(STORAGE_AUTHORITY_LOCK, { signal: wait.signal }, (lock) => !!lock)
+              .then((acquired) => { if (acquired && current && ticket === request) restore(); })
+              .catch(() => {
+                if (current && ticket === request && !wait?.signal.aborted) {
+                  setWaiting(false);
+                  enterRecovery("Waiting for storage coordination failed. Task changes are disabled.");
+                }
+              });
+            return;
+          }
+          setWaiting(false);
+          if (outcome.status !== "completed") {
+            enterRecovery("Storage authority could not be coordinated. Task changes are disabled.");
+            return;
+          }
+          const restored = outcome.value;
+          const phase = raw === null ? null : parsePersistedState(raw)?.phase;
+          if (restored.phase === "legacy" && (phase === "migration-preview" || phase === "migration-confirmation")) restoredPreview.current = raw;
+          publishMode(restored);
           setRestoring(false);
         })
         .catch(() => undefined);
     };
     if (requiresInitialRestore.current) restore();
     const handleStorage = (event: StorageEvent): void => {
-      if (event.key === CUTOVER_STATE_KEY) restore();
+      if (event.key === CUTOVER_STATE_KEY || event.key === null) {
+        setAuthorityGeneration((generation) => generation + 1);
+        restore();
+      }
+      if ((event.key === STORAGE_KEY || event.key === null) && modeRef.current.phase === "legacy") {
+        const stored = loadStoredItems();
+        if (stored.canPersist) setLegacyItems(stored.items);
+      }
     };
     window.addEventListener("storage", handleStorage);
     return () => {
       current = false;
+      mounted.current = false;
+      wait?.abort();
+      if (!migrationExecuting.current) {
+        migrationRelease.current?.();
+        migrationRelease.current = null;
+      }
       window.removeEventListener("storage", handleStorage);
     };
-  }, [ensureRuntime, stateStorage]);
+  }, [ensureRuntime, enterRecovery, publishMode, stateStorage]);
 
   useEffect(() => {
-    setUpdateBlocked(() => migrationInProgress(mode.phase));
+    setUpdateBlocked(() => editor !== null || migrationInProgress(mode.phase));
     return () => setUpdateBlocked(null);
-  }, [mode.phase]);
+  }, [editor, mode.phase]);
 
   useEffect(() => {
     if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
@@ -166,16 +236,53 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   }, []);
 
 
-  const dispatch = (event: StorageModeEvent): void => {
-    setMode((current) => {
-      const next = transitionStorageMode(current, event);
+  const releaseMigration = () => {
+    migrationRelease.current?.();
+    migrationRelease.current = null;
+  };
+  const dispatch = (event: StorageModeEvent): boolean => {
+    if (!migrationRelease.current) return false;
+    try {
+      const next = transitionStorageMode(modeRef.current, event);
       const persisted = persistStorageMode(stateStorage, next);
-      return persisted.ok ? next : persisted.recovery;
-    });
+      const resolved = persisted.ok ? next : persisted.recovery;
+      publishMode(resolved);
+      if (!migrationInProgress(resolved.phase)) releaseMigration();
+      return persisted.ok;
+    } catch {
+      enterRecovery("Storage status could not be saved.");
+      releaseMigration();
+      return false;
+    }
   };
 
+  const coordinated = async <T,>(operation: () => T | Promise<T>): Promise<T> => {
+    const result = await withStorageAuthority(navigator.locks, operation);
+    if (result.status === "completed") return result.value;
+    if (result.status === "failed") throw result.error;
+    throw new Error(result.status === "busy" ? "Task storage is busy in another tab. Try again after it finishes." : "This browser cannot coordinate task storage. Changes are disabled.");
+  };
+
+  const assertLegacyAuthority = () => {
+    const raw = stateStorage.getItem(CUTOVER_STATE_KEY);
+    const phase = raw === null ? "legacy" : parsePersistedState(raw)?.phase;
+    if (phase !== "legacy" && !(raw !== null && raw === restoredPreview.current)) throw new Error("Storage mode changed. No task changes were saved.");
+  };
+
+  const mutateLegacy = (change: (items: Task[]) => Task[], success: string): Promise<boolean> =>
+    coordinated(() => {
+      assertLegacyAuthority();
+      const stored = loadStoredItems();
+      if (!stored.canPersist) return false;
+      return updateLegacyItems(change(stored.items), success);
+    }).catch((error: unknown) => {
+      setAnnouncement("");
+      setStorageWarning(errorMessage(error));
+      return false;
+    });
+
   const [unsavedTitle, setUnsavedTitle] = useState<string | null>(null);
-  const updateLegacyItems = (next: Task[], success: string): boolean => {
+  const updateLegacyItems = (next: Task[], success: string, editorFeedback = false): boolean => {
     setAnnouncement("");
     if (!storedState.canPersist) return false;
     try {
@@ -185,7 +292,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       setAnnouncement(success);
       return true;
     } catch {
-      setStorageWarning("Your changes could not be saved to this browser. Please try again.");
+      if (!editorFeedback) setStorageWarning("Your changes could not be saved to this browser. Please try again.");
       return false;
     }
   };
@@ -194,11 +301,14 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     event.preventDefault();
     const title = text.trim();
     if (!title || submissionPending.current) return;
+    const validation = validateTaskTitle(title);
+    if (validation) { setAnnouncement(""); setStorageWarning(validation); return; }
     submissionPending.current = true;
-    const saved = updateLegacyItems([{ id: uuidv4(), checked: false, title }, ...legacyItems], `Added ${title}`);
-    setUnsavedTitle(saved ? null : title);
-    if (saved) setText("");
-    else submissionPending.current = false;
+    void mutateLegacy((items) => [{ id: uuidv4(), checked: false, title }, ...items], `Added ${title}`).then((saved) => {
+      setUnsavedTitle(saved ? null : title);
+      if (saved) setText((current) => current.trim() === title ? "" : current);
+      submissionPending.current = false;
+    });
   };
 
   const runIndexedAction = async (action: () => Promise<unknown>, success: string, failure: string): Promise<boolean> => {
@@ -207,7 +317,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     setAnnouncement("");
     setStorageWarning(null);
     try {
-      await action();
+      await coordinated(async () => {
+        const verified = runtime && await restoreStorageMode(stateStorage, runtime.verifyActivation);
+        if (!verified || verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint) throw new Error("Storage authority changed.");
+        await action();
+      });
       setAnnouncement(success);
       return true;
     } catch (error) {
@@ -224,6 +338,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     event.preventDefault();
     const title = text.trim();
     if (!title || submissionPending.current) return;
+    const validation = validateTaskTitle(title);
+    if (validation) { setAnnouncement(""); setStorageWarning(validation); return; }
     submissionPending.current = true;
     if (!runtime) {
       submissionPending.current = false;
@@ -237,11 +353,23 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   };
 
   const inspectAndPreview = async (): Promise<void> => {
-    dispatch({ type: "preview-requested" });
+    if (editor || migrationRelease.current || migrationStarting.current) return;
+    migrationStarting.current = true;
+    const lease = await holdStorageAuthority(navigator.locks);
+    migrationStarting.current = false;
+    if (lease.status !== "completed") {
+      setStorageWarning(lease.status === "busy" ? "Storage is busy in another tab." : "Migration requires browser storage coordination.");
+      return;
+    }
+    if (!mounted.current) { lease.value(); return; }
+    migrationRelease.current = lease.value;
     setStorageWarning(null);
     try {
+      assertLegacyAuthority();
+      if (!dispatch({ type: "preview-requested" })) return;
       const loaded = await ensureRuntime();
       const result = await loaded.controller.preview();
+      if (!mounted.current || !migrationRelease.current) return;
       if (result.status === "no-source") {
         dispatch({ type: "recover-to-legacy" });
         setStorageWarning("No legacy localStorage task source was found.");
@@ -250,13 +378,17 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       setPreview(result.preview);
       dispatch({ type: "preview-ready", fingerprint: result.preview.fingerprint });
     } catch (error) {
-      dispatch({ type: "migration-failed", message: errorMessage(error) });
+      if (modeRef.current.phase === "migration-preview" || modeRef.current.phase === "recovery-required") {
+        dispatch({ type: "migration-failed", message: `Required local storage code or preview could not be loaded: ${errorMessage(error)}` });
+      }
+      else { releaseMigration(); setStorageWarning(errorMessage(error)); }
     }
   };
 
   const executeMigration = async (): Promise<void> => {
-    if (!preview) return;
-    dispatch({ type: "confirmed", fingerprint: preview.fingerprint });
+    if (!preview || !migrationRelease.current || migrationExecuting.current || modeRef.current.phase !== "migration-confirmation") return;
+    if (!dispatch({ type: "confirmed", fingerprint: preview.fingerprint })) return;
+    migrationExecuting.current = true;
     try {
       const loaded = await ensureRuntime();
       const result = await loaded.controller.confirmAndExecute({ confirmed: true, previewFingerprint: preview.fingerprint });
@@ -279,18 +411,131 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       }
     } catch (error) {
       dispatch({ type: "migration-failed", message: errorMessage(error) });
+    } finally {
+      migrationExecuting.current = false;
+      if (!mounted.current) releaseMigration();
     }
   };
 
-  const activateIndexedDb = (): void => dispatch({ type: "activated" });
+  const activateIndexedDb = (): void => { if (!migrationExecuting.current) dispatch({ type: "activated" }); };
+  const recoverLegacy = async () => {
+    const lease = await holdStorageAuthority(navigator.locks);
+    if (lease.status !== "completed") { setStorageWarning("Storage coordination is unavailable or busy."); return; }
+    if (!mounted.current) { lease.value(); return; }
+    migrationRelease.current = lease.value;
+    const current = await restoreStorageMode(stateStorage, runtimeRef.current?.verifyActivation ??
+      (async () => ({ valid: true, message: "Active storage cannot be reassigned without verification." })));
+    if (!mounted.current || !migrationRelease.current || current.phase !== "recovery-required") {
+      releaseMigration();
+      setStorageWarning("Storage mode changed. Review the current storage status.");
+      return;
+    }
+    setPreview(null);
+    setRecovery(null);
+    dispatch({ type: "recover-to-legacy" });
+  };
   const indexedListItems: Task[] = indexedItems.map(({ id, status, title }) => ({ id, checked: status === "completed", title }));
-  const editable = !restoring && (mode.phase === "legacy" || mode.phase === "indexeddb-active");
+  const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || mode.phase === "indexeddb-active");
   const visibleItems = mode.phase === "indexeddb-active" ? indexedListItems : legacyItems;
+  const editorUnavailable = !!editor && (!editable || editor.generation !== authorityGeneration ||
+    (editor.revision === null ? mode.phase !== "legacy" : mode.phase !== "indexeddb-active"));
+
+  const openEditor = (task: Task): void => {
+    if (!editable || mutationPending.current) return;
+    try {
+      const revision = mode.phase === "indexeddb-active" ? indexedItems.find(({ id }) => id === task.id)?.revision : null;
+      if (revision === undefined) return;
+      const authority = stateStorage.getItem(CUTOVER_STATE_KEY);
+      const persisted: unknown = authority === null ? null : JSON.parse(authority);
+      const isRestoredPreview = mode.phase === "legacy" && authority !== null && authority === restoredPreview.current;
+      if (authority !== null && !isRestoredPreview && (typeof persisted !== "object" || persisted === null ||
+        !("phase" in persisted) || persisted.phase !== mode.phase ||
+        !("fingerprint" in persisted) || persisted.fingerprint !== mode.fingerprint ||
+        !("version" in persisted) || persisted.version !== mode.version ||
+        !("activationVerified" in persisted) || persisted.activationVerified !== mode.activationVerified)) {
+        setStorageWarning("Storage mode changed. Reload before editing.");
+        return;
+      }
+      if (authority === null && mode.phase !== "legacy") return;
+      setEditor({ task, revision, authority, generation: authorityGeneration });
+    } catch {
+      setStorageWarning("Storage mode could not be checked. Try again before editing.");
+    }
+  };
+
+  const editorHasAuthority = (): boolean => !!editor && !editorUnavailable &&
+    stateStorage.getItem(CUTOVER_STATE_KEY) === editor.authority;
+  const authorityError: EditResult = { ok: false, message: "Storage mode changed. Reopen the task in the current mode." };
+  const missingTask: EditResult = { ok: false, message: "This task is no longer available. Your draft has not been saved." };
+  const uniqueLegacyTask = (items: Task[], id: string): Task | undefined => {
+    const matches = items.filter((task) => task.id === id);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+
+  const reviewEdit = async (): Promise<EditResult> => {
+    if (!editor || !editorHasAuthority()) return authorityError;
+    if (editor.revision === null) {
+      const stored = loadStoredItems();
+      if (!stored.canPersist) return { ok: false, message: "Saved tasks could not be read. Try again.", conflict: true };
+      setLegacyItems(stored.items);
+      const task = uniqueLegacyTask(stored.items, editor.task.id);
+      if (!task) return missingTask;
+      setEditor({ ...editor, task });
+    } else {
+      const task = (await runtime?.adapter.list())?.find(({ id }) => id === editor.task.id);
+      if (!task) return missingTask;
+      setEditor({ ...editor, task: { id: task.id, title: task.title, checked: task.status === "completed" }, revision: task.revision });
+    }
+    return { ok: true };
+  };
+
+  const saveEditLocked = async (title: string): Promise<EditResult> => {
+    if (!editor || !editorHasAuthority()) return authorityError;
+    if (title === editor.task.title) return { ok: true };
+    const success = `Updated ${title}`;
+    setAnnouncement("");
+    setStorageWarning(null);
+    if (editor.revision === null) {
+      const stored = loadStoredItems();
+      if (!stored.canPersist) return { ok: false, message: "Saved tasks could not be read. Your draft is still here." };
+      const current = uniqueLegacyTask(stored.items, editor.task.id);
+      if (!current) { setLegacyItems(stored.items); return missingTask; }
+      if (current.title !== editor.task.title || current.checked !== editor.task.checked) {
+        setLegacyItems(stored.items);
+        return { ok: false, conflict: true, message: "This task changed in another tab. Review the latest version before trying again." };
+      }
+      if (!updateLegacyItems(stored.items.map((task) => task === current ? { ...task, title } : task), success, true)) {
+        return { ok: false, message: "The title could not be saved. Try again." };
+      }
+    } else {
+      if (!runtime || mutationPending.current) return { ok: false, message: "Task storage is busy. Try again." };
+      mutationPending.current = true;
+      try {
+        const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
+        if (verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint || !editorHasAuthority()) return authorityError;
+        await runtime.adapter.rename(editor.task.id, editor.revision, title);
+        setAnnouncement(success);
+      } catch (error) {
+        if (isStorageConflict(error)) return { ok: false, conflict: true, message: "This task changed in another tab. Review the latest version before trying again." };
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "not-found") return missingTask;
+        return { ok: false, message: "The title could not be saved. Try again." };
+      } finally {
+        mutationPending.current = false;
+      }
+    }
+    return { ok: true };
+  };
+  const saveEdit = (title: string): Promise<EditResult> =>
+    coordinated(() => saveEditLocked(title)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
 
   const deleteItem = (id: string): void => {
     const item = visibleItems.find((candidate) => candidate.id === id);
     if (mode.phase === "legacy") {
-      if (item) updateLegacyItems(legacyItems.filter((item) => item.id !== id), `Deleted ${item.title}`);
+      if (item) void mutateLegacy((items) => {
+        const latest = uniqueLegacyTask(items, id);
+        if (!latest || latest.title !== item.title || latest.checked !== item.checked) throw new Error("This task changed in another tab.");
+        return items.filter((task) => task.id !== id);
+      }, `Deleted ${item.title}`);
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
@@ -300,7 +545,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const checkedItem = (id: string): void => {
     const item = visibleItems.find((candidate) => candidate.id === id);
     if (mode.phase === "legacy") {
-      if (item) updateLegacyItems(legacyItems.map((task) => task.id === id ? { ...task, checked: !task.checked } : task), `${item.checked ? "Reopened" : "Completed"} ${item.title}`);
+      if (item) void mutateLegacy((items) => {
+        const latest = uniqueLegacyTask(items, id);
+        if (!latest || latest.title !== item.title || latest.checked !== item.checked) throw new Error("This task changed in another tab.");
+        return items.map((task) => task.id === id ? { ...task, checked: !task.checked } : task);
+      }, `${item.checked ? "Reopened" : "Completed"} ${item.title}`);
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
@@ -309,16 +558,23 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
 
   const clearItems = (): void => {
     if (mutationPending.current || !window.confirm("Clear all tasks? This cannot be undone.")) return;
-    if (mode.phase === "legacy") updateLegacyItems([], "Cleared all tasks");
+    if (mode.phase === "legacy") void mutateLegacy((items) => {
+      if (JSON.stringify(items) !== JSON.stringify(legacyItems)) throw new Error("The task list changed in another tab. Review it before clearing.");
+      return [];
+    }, "Cleared all tasks");
     else if (runtime) void runIndexedAction(() => runtime.adapter.clear(indexedItems), "Cleared all tasks", "Tasks could not be cleared. Please try again.");
   };
 
+  const updateReady = useSyncExternalStore(subscribeToUpdate, isUpdateReady);
   const pageTitle = destinations.find(([id]) => id === destination)?.[1] ?? "Today";
   const isTaskView = destination === "today";
 
   return (
     <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme}>
       <Hero />
+      <div aria-live="polite">
+        {updateReady && <p className="notice">A Todo update is ready. Finish your work, then close all Todo tabs and app windows before reopening Todo.</p>}
+      </div>
       <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
       {!isTaskView ? (
         <section className="view-placeholder" aria-labelledby="placeholder-title">
@@ -336,8 +592,10 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           </section>
           {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
           {unsavedTitle && mode.phase === "legacy" && <p className="notice">Unsaved task draft: <strong>{unsavedTitle}</strong></p>}
-          {restoring || runtimeLoading ? (
-            <p role="status" className="notice">Verifying which local task store is authoritative…</p>
+          {waiting || restoring || runtimeLoading ? (
+            <p role="status" className="notice">{waiting ? "Storage is busy in another tab. Finish or cancel the operation there." : "Verifying which local task store is authoritative…"}</p>
+          ) : !navigator.locks && mode.phase === "legacy" ? (
+            <p role="status" className="notice">This browser cannot coordinate task storage. Saved tasks are read-only.</p>
           ) : mode.phase === "legacy" ? (
             <aside className="storage-card" aria-labelledby="storage-upgrade-title">
               <div><p className="eyebrow">Optional upgrade</p><h2 id="storage-upgrade-title">Stronger offline storage</h2></div>
@@ -349,16 +607,16 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
               <h2 id="storage-recovery-title">Storage recovery required</h2>
               <p>{mode.message ?? "Storage authority could not be verified."}</p>
               <p>No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
-              <button type="button" className="secondary-button" onClick={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}>Use preserved legacy tasks</button>
+              <button type="button" className="secondary-button" disabled={!navigator.locks} onClick={() => void recoverLegacy()}>Use preserved legacy tasks</button>
             </aside>
           ) : mode.phase === "indexeddb-active" ? (
             <p role="status" className="storage-status"><span aria-hidden="true">✓</span> IndexedDB is verified and active.</p>
           ) : (
-            <DynamicImportBoundary onError={(error) => enterRecovery(`Storage controls could not be loaded: ${error.message}.`)}>
+            <DynamicImportBoundary onError={(error) => dispatch({ type: "migration-failed", message: `Storage controls could not be loaded: ${error.message}.` })}>
               <Suspense fallback={<p role="status" className="notice">Loading storage controls…</p>}>
                 <LazyStorageMigrationPanel mode={mode} preview={preview} onPreview={() => void inspectAndPreview()}
                   onCancel={() => { setPreview(null); dispatch({ type: "cancelled" }); }} onConfirm={() => void executeMigration()}
-                  onActivate={activateIndexedDb} onRecoverLegacy={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }} />
+                  onActivate={activateIndexedDb} onRecoverLegacy={() => void recoverLegacy()} />
               </Suspense>
             </DynamicImportBoundary>
           )}
@@ -370,12 +628,16 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
                 <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
                 <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
               </form>
-              <List items={visibleItems} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems} />
+              <List items={visibleItems} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems} />
             </>
+          )}
+          {!editable && (waiting || !navigator.locks) && mode.phase === "legacy" && legacyItems.length > 0 && (
+            <ul aria-label="Saved tasks">{legacyItems.map((task) => <li key={task.id}>{task.title} · {task.checked ? "Completed" : "Open"}</li>)}</ul>
           )}
           {recovery && recovery.conflicts.length > 0 && <p role="alert" className="notice notice-error">Migration conflicts were detected. No records were overwritten automatically.</p>}
         </div>
       )}
+      {editor && <TaskEditor title={editor.task.title} completed={editor.task.checked} unavailable={editorUnavailable} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
     </AppShell>
   );
 };

@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactElement,
@@ -13,8 +14,10 @@ import type {
 } from "../data/migration-controller";
 import { StorageError } from "../data/errors";
 import { IndexedDbTaskAdapter } from "./indexeddb-task-adapter";
+import { holdStorageAuthority, STORAGE_AUTHORITY_LOCK, withStorageAuthority } from "./authority-coordinator";
 import {
   persistStorageMode,
+  CUTOVER_STATE_KEY,
   restoreStorageMode,
   restoringStorageMode,
   transitionStorageMode,
@@ -44,6 +47,11 @@ export function CutoverApp({
   verifyActivation,
 }: CutoverAppProps): ReactElement {
   const [mode, setMode] = useState<StorageModeState>(restoringStorageMode);
+  const modeRef = useRef(mode);
+  const owner = useRef<(() => void) | null>(null);
+  const acquiring = useRef(false);
+  const executing = useRef(false);
+  const mounted = useRef(false);
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
   const [recovery, setRecovery] = useState<MigrationRecoveryReport | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -52,21 +60,69 @@ export function CutoverApp({
   const rawLegacy = useMemo(() => legacySource(), [legacySource]);
 
   useEffect(() => {
+    mounted.current = true;
     let current = true;
-    void restoreStorageMode(stateStorage, verifyActivation).then((restored) => {
-      if (current) setMode(restored);
-    });
+    let ticket = 0;
+    let wait: AbortController | undefined;
+    const publish = (next: StorageModeState) => { modeRef.current = next; setMode(next); };
+    const restore = () => {
+      if (owner.current) return;
+      wait?.abort();
+      const request = ++ticket;
+      publish(restoringStorageMode());
+      void withStorageAuthority(navigator.locks, () => restoreStorageMode(stateStorage, verifyActivation)).then((result) => {
+        if (!current || request !== ticket) return;
+        if (result.status === "completed") publish(result.value);
+        else if (result.status === "busy") {
+          setNotice("Storage is busy in another tab. Finish or cancel the operation there.");
+          wait = new AbortController();
+          void navigator.locks.request(STORAGE_AUTHORITY_LOCK, { signal: wait.signal }, (lock) => !!lock)
+            .then((acquired) => { if (acquired && current && request === ticket) { setNotice(null); restore(); } })
+            .catch(() => undefined);
+        } else setNotice("Storage coordination is unavailable. Changes are disabled.");
+      });
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === CUTOVER_STATE_KEY) restore();
+    };
+    restore();
+    window.addEventListener("storage", onStorage);
     return () => {
       current = false;
+      mounted.current = false;
+      wait?.abort();
+      window.removeEventListener("storage", onStorage);
+      if (!executing.current) { owner.current?.(); owner.current = null; }
     };
   }, [stateStorage, verifyActivation]);
 
-  const dispatch = (event: StorageModeEvent): void => {
-    setMode((current) => {
-      const next = transitionStorageMode(current, event);
-      const persisted = persistStorageMode(stateStorage, next);
-      return persisted.ok ? next : persisted.recovery;
-    });
+  const release = () => { owner.current?.(); owner.current = null; };
+  const dispatch = (event: StorageModeEvent): boolean => {
+    if (!owner.current) return false;
+    const persisted = transitionStorageMode(modeRef.current, event);
+    const result = persistStorageMode(stateStorage, persisted);
+    const next = result.ok ? persisted : result.recovery;
+    modeRef.current = next;
+    setMode(next);
+    if (!next.phase.startsWith("migration-")) release();
+    return result.ok;
+  };
+  const acquire = async (expected: "legacy" | "recovery-required"): Promise<boolean> => {
+    if (owner.current || acquiring.current) return false;
+    acquiring.current = true;
+    const result = await holdStorageAuthority(navigator.locks);
+    acquiring.current = false;
+    if (result.status !== "completed") { setNotice("Storage is busy or coordination is unavailable."); return false; }
+    if (!mounted.current) { result.value(); return false; }
+    owner.current = result.value;
+    const restored = await restoreStorageMode(stateStorage, verifyActivation);
+    if (!mounted.current || restored.phase !== expected) {
+      release();
+      setNotice("Storage authority changed. No changes were saved.");
+      return false;
+    }
+    modeRef.current = restored;
+    return true;
   };
 
   useEffect(() => {
@@ -77,7 +133,7 @@ export function CutoverApp({
   }, [adapter, mode.phase]);
 
   const inspectAndPreview = async (): Promise<void> => {
-    dispatch({ type: "preview-requested" });
+    if (!await acquire("legacy") || !dispatch({ type: "preview-requested" })) return;
     setNotice(null);
     try {
       const result = await controller.preview();
@@ -94,8 +150,9 @@ export function CutoverApp({
   };
 
   const execute = async (): Promise<void> => {
-    if (!preview) return;
-    dispatch({ type: "confirmed", fingerprint: preview.fingerprint });
+    if (!preview || !owner.current || executing.current || modeRef.current.phase !== "migration-confirmation") return;
+    if (!dispatch({ type: "confirmed", fingerprint: preview.fingerprint })) return;
+    executing.current = true;
     try {
       const result = await controller.confirmAndExecute({
         confirmed: true,
@@ -142,23 +199,29 @@ export function CutoverApp({
       }
     } catch (error) {
       dispatch({ type: "migration-failed", message: errorMessage(error) });
+    } finally {
+      executing.current = false;
+      if (!mounted.current) release();
     }
   };
 
   const submitTask = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    try {
+    await runTaskAction(async () => {
       await adapter.create(title);
       setTitle("");
-      setNotice(null);
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+    });
   };
 
   const runTaskAction = async (action: () => Promise<unknown>): Promise<void> => {
     try {
-      await action();
+      const result = await withStorageAuthority(navigator.locks, async () => {
+        const restored = await restoreStorageMode(stateStorage, verifyActivation);
+        if (restored.phase !== "indexeddb-active" || restored.fingerprint !== mode.fingerprint) throw new Error("Storage authority changed.");
+        await action();
+      });
+      if (result.status === "failed") throw result.error;
+      if (result.status !== "completed") throw new Error("Storage is busy or coordination is unavailable.");
       setNotice(null);
     } catch (error) {
       setNotice(
@@ -244,7 +307,7 @@ export function CutoverApp({
         <section aria-labelledby="recovery-title" className="cutover-section">
           <h2 id="recovery-title" className="cutover-subheading">Recovery review required</h2>
           <p>Legacy data remains authoritative and preserved. No rollback or deletion has run.</p>
-          <button type="button" onClick={() => dispatch({ type: "recover-to-legacy" })} className="cutover-button cutover-primary">Return to legacy mode</button>
+          <button type="button" onClick={() => void acquire("recovery-required").then((ok) => { if (ok) dispatch({ type: "recover-to-legacy" }); })} className="cutover-button cutover-primary">Return to legacy mode</button>
         </section>
       )}
 

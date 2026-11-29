@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
 import { CUTOVER_STATE_KEY } from "./cutover/storage-mode";
 import type { ProductionStorageRuntime } from "./production-storage";
@@ -112,7 +112,7 @@ test.each([true, false])("IndexedDB clear reports its settled result only (succe
   fireEvent.click(button);
   fireEvent.click(button);
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(clear).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
   expect(screen.queryByText("Cleared all tasks")).not.toBeInTheDocument();
   await act(async () => settle());
   if (success) expect(screen.getAllByText("Cleared all tasks")).toHaveLength(1);
@@ -123,13 +123,14 @@ test.each([true, false])("IndexedDB clear reports its settled result only (succe
   }
 });
 
-test("a rejected legacy addition stays available to retry and is only saved once", () => {
+test("a rejected legacy addition stays available to retry and is only saved once", async () => {
   const write = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Quota exceeded"); });
   const { unmount } = render(<App />);
   const input = screen.getByRole("textbox", { name: "Add a task" });
   const add = screen.getByRole("button", { name: "Add task" });
   fireEvent.change(input, { target: { value: "Retry this draft" } });
   fireEvent.click(add);
+  expect(await screen.findByText("Retry this draft")).toBeInTheDocument();
   expect(input).toHaveValue("Retry this draft");
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   expect(screen.queryByText("Added Retry this draft")).not.toBeInTheDocument();
@@ -166,7 +167,7 @@ test.each([
     fireEvent.change(input, { target: { value: "Unsaved IndexedDB task" } });
     fireEvent.click(screen.getByRole("button", { name: "Add task" }));
   } else fireEvent.click(operation === "toggle" ? task : screen.getByRole("button", { name: "Delete Stored task" }));
-  expect(write).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
   const announcement = /^(Added Unsaved|Completed Stored|Reopened Stored|Deleted Stored)/;
   expect(screen.queryByText(announcement)).not.toBeInTheDocument();
   await act(async () => rejectWrite(message.startsWith("This task") ? { code: "conflict" } : new Error("Rejected write")));
