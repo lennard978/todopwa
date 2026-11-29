@@ -4,10 +4,13 @@
     <meta charset="UTF-8" />
     <link rel="icon" href="%BASE_URL%logo192.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#000000" />
-    <meta name="description" content="simple todo app" />
+    <meta name="theme-color" content="#f97316" />
+    <meta name="description" content="A private, offline-first productivity workspace." />
     <link rel="apple-touch-icon" href="%BASE_URL%logo192.png" />
-    <title>Todo App</title>
+    <script>
+      (() => { try { const p = localStorage.getItem("todopwa:theme") || "system"; const d = p === "dark" || (p === "system" && matchMedia("(prefers-color-scheme: dark)").matches); document.documentElement.dataset.theme = d ? "dark" : "light"; document.documentElement.style.colorScheme = d ? "dark" : "light"; } catch { document.documentElement.dataset.theme = "light"; } })();
+    </script>
+    <title>TODOPWA · Today</title>
   </head>
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>

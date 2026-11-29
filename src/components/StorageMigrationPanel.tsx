@@ -21,18 +21,16 @@ export function StorageMigrationPanel({
   onActivate,
   onRecoverLegacy,
 }: StorageMigrationPanelProps): ReactElement {
-  const panelClass =
-    "mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl";
-  const buttonClass =
-    "mt-3 rounded-md border border-gray-400 px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-blue-300";
+  const panelClass = "storage-card migration-card";
+  const buttonClass = "secondary-button";
 
   if (mode.phase === "legacy") {
     return (
       <aside className={panelClass} aria-labelledby="storage-upgrade-title">
-        <h2 id="storage-upgrade-title" className="font-semibold text-white">
+        <h2 id="storage-upgrade-title">
           Optional local storage upgrade
         </h2>
-        <p className="mt-2">
+        <p>
           Preview a one-time move to IndexedDB for stronger offline storage. Nothing is imported or activated automatically.
         </p>
         <button type="button" className={buttonClass} onClick={onPreview}>
@@ -49,21 +47,21 @@ export function StorageMigrationPanel({
   if (mode.phase === "migration-confirmation" && preview) {
     return (
       <aside className={panelClass} aria-labelledby="migration-preview-title">
-        <h2 id="migration-preview-title" className="font-semibold text-white">Migration preview</h2>
-        <dl className="mt-2 grid grid-cols-2 gap-1">
+        <h2 id="migration-preview-title">Migration preview</h2>
+        <dl className="migration-summary">
           <dt>Importable tasks</dt><dd>{preview.importableCount}</dd>
           <dt>Quarantined records</dt><dd>{preview.quarantinedCount}</dd>
           <dt>ID collisions</dt><dd>{preview.collisions.length}</dd>
         </dl>
         {preview.issues.length > 0 && (
-          <ul aria-label="Migration issues" className="mt-3 list-disc pl-5">
+          <ul aria-label="Migration issues" className="migration-issues">
             {preview.issues.map((issue, index) => (
               <li key={`${issue.code}-${issue.sourceIndex ?? "source"}-${index}`}>{issue.message}</li>
             ))}
           </ul>
         )}
-        <p className="mt-3">The original localStorage value will remain unchanged.</p>
-        <div className="flex gap-3">
+        <p>The original localStorage value will remain unchanged.</p>
+        <div className="button-row">
           <button type="button" className={buttonClass} onClick={onConfirm}>Confirm import</button>
           <button type="button" className={buttonClass} onClick={onCancel}>Cancel</button>
         </div>
@@ -78,8 +76,8 @@ export function StorageMigrationPanel({
   if (mode.phase === "migration-verification") {
     return (
       <aside className={panelClass} aria-labelledby="migration-verified-title">
-        <h2 id="migration-verified-title" className="font-semibold text-white">Migration verified</h2>
-        <p className="mt-2">Imported data has been verified. Legacy storage is still authoritative until you activate IndexedDB.</p>
+        <h2 id="migration-verified-title">Migration verified</h2>
+        <p>Imported data has been verified. Legacy storage is still authoritative until you activate IndexedDB.</p>
         <button type="button" className={buttonClass} onClick={onActivate}>Activate IndexedDB</button>
       </aside>
     );
@@ -88,9 +86,9 @@ export function StorageMigrationPanel({
   if (mode.phase === "recovery-required") {
     return (
       <aside className={panelClass} aria-labelledby="storage-recovery-title">
-        <h2 id="storage-recovery-title" className="font-semibold text-white">Storage recovery required</h2>
-        <p className="mt-2">{mode.message ?? "Storage authority could not be verified."}</p>
-        <p className="mt-2">No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
+        <h2 id="storage-recovery-title">Storage recovery required</h2>
+        <p>{mode.message ?? "Storage authority could not be verified."}</p>
+        <p>No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
         <button type="button" className={buttonClass} onClick={onRecoverLegacy}>Use preserved legacy tasks</button>
       </aside>
     );

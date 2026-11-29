@@ -1,9 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import Hero from "./components/Hero";
+import { AppShell, destinations, type Destination } from "./components/AppShell";
 import { DynamicImportBoundary } from "./components/DynamicImportBoundary";
 import { List } from "./components/List";
-import { Logo } from "./components/Logo";
 import {
   CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, persistStorageMode, restoreStorageMode,
   transitionStorageMode, type StorageModeEvent, type StorageModeState,
@@ -13,6 +13,7 @@ import type { MigrationPreview, MigrationRecoveryReport } from "./data/migration
 import type { ProductionStorageRuntime } from "./production-storage";
 import { setUpdateBlocked } from "./serviceWorkerUpdateGuard";
 import { isTaskArray, type Task } from "./types";
+import { useTheme } from "./theme";
 
 const STORAGE_KEY = "items";
 const LazyStorageMigrationPanel = lazy(() =>
@@ -55,6 +56,11 @@ const isStorageConflict = (error: unknown): boolean =>
 const migrationInProgress = (phase: StorageModeState["phase"]): boolean =>
   phase === "migration-preview" || phase === "migration-confirmation" ||
   phase === "migration-execution" || phase === "migration-verification";
+const destinationIds = new Set<string>(destinations.map(([id]) => id));
+const readDestination = (): Destination => {
+  const value = window.location.hash.replace(/^#\/?/, "");
+  return destinationIds.has(value) ? value as Destination : "today";
+};
 
 const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement => {
   const stateStorage = suppliedRuntime?.stateStorage ?? window.localStorage;
@@ -71,7 +77,10 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [legacyItems, setLegacyItems] = useState(() => storedState.items);
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
   const [storageWarning, setStorageWarning] = useState(storedState.warning);
-  const itemsChanged = useRef(false);
+  const [announcement, setAnnouncement] = useState("");
+  const [destination, setDestination] = useState<Destination>(readDestination);
+  const [theme, setTheme] = useTheme();
+  const mutationPending = useRef(false);
   const submissionPending = useRef(false);
   const requiresInitialRestore = useRef(isRestoringStorageMode(mode));
 
@@ -151,15 +160,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   useEffect(() => { submissionPending.current = false; }, [text]);
 
   useEffect(() => {
-    if (!itemsChanged.current || !storedState.canPersist || mode.phase !== "legacy") return;
-    itemsChanged.current = false;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(legacyItems));
-      setStorageWarning(null);
-    } catch {
-      setStorageWarning("Your changes could not be saved to this browser. They are available only until this page is closed or reloaded.");
-    }
-  }, [legacyItems, mode.phase, storedState.canPersist]);
+    const updateDestination = (): void => setDestination(readDestination());
+    window.addEventListener("hashchange", updateDestination);
+    return () => window.removeEventListener("hashchange", updateDestination);
+  }, []);
+
 
   const dispatch = (event: StorageModeEvent): void => {
     setMode((current) => {
@@ -169,9 +174,20 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     });
   };
 
-  const updateLegacyItems = (updater: (items: Task[]) => Task[]): void => {
-    itemsChanged.current = true;
-    setLegacyItems(updater);
+  const [unsavedTitle, setUnsavedTitle] = useState<string | null>(null);
+  const updateLegacyItems = (next: Task[], success: string): boolean => {
+    setAnnouncement("");
+    if (!storedState.canPersist) return false;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      setLegacyItems(next);
+      setStorageWarning(null);
+      setAnnouncement(success);
+      return true;
+    } catch {
+      setStorageWarning("Your changes could not be saved to this browser. Please try again.");
+      return false;
+    }
   };
 
   const submitLegacyTask = (event: FormEvent<HTMLFormElement>): void => {
@@ -179,18 +195,28 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     const title = text.trim();
     if (!title || submissionPending.current) return;
     submissionPending.current = true;
-    updateLegacyItems((items) => [{ id: uuidv4(), checked: false, title }, ...items]);
-    setText("");
+    const saved = updateLegacyItems([{ id: uuidv4(), checked: false, title }, ...legacyItems], `Added ${title}`);
+    setUnsavedTitle(saved ? null : title);
+    if (saved) setText("");
+    else submissionPending.current = false;
   };
 
-  const runIndexedAction = async (action: () => Promise<unknown>): Promise<void> => {
+  const runIndexedAction = async (action: () => Promise<unknown>, success: string, failure: string): Promise<boolean> => {
+    if (mutationPending.current) return false;
+    mutationPending.current = true;
+    setAnnouncement("");
+    setStorageWarning(null);
     try {
       await action();
-      setStorageWarning(null);
+      setAnnouncement(success);
+      return true;
     } catch (error) {
       setStorageWarning(isStorageConflict(error)
         ? "This task changed in another tab. The current IndexedDB list was reloaded without overwriting it."
-        : errorMessage(error));
+        : failure);
+      return false;
+    } finally {
+      mutationPending.current = false;
     }
   };
 
@@ -204,8 +230,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       enterRecovery("IndexedDB code is unavailable. Editing remains disabled.");
       return;
     }
-    void runIndexedAction(() => runtime.adapter.create(title)).finally(() => {
-      setText("");
+    void runIndexedAction(() => runtime.adapter.create(title), `Added ${title}`, "Task could not be added. Please try again.").then((saved) => {
+      if (saved) setText((current) => current.trim() === title ? "" : current);
       submissionPending.current = false;
     });
   };
@@ -262,79 +288,95 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const visibleItems = mode.phase === "indexeddb-active" ? indexedListItems : legacyItems;
 
   const deleteItem = (id: string): void => {
+    const item = visibleItems.find((candidate) => candidate.id === id);
     if (mode.phase === "legacy") {
-      updateLegacyItems((items) => items.filter((item) => item.id !== id));
+      if (item) updateLegacyItems(legacyItems.filter((item) => item.id !== id), `Deleted ${item.title}`);
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
-    if (task && runtime) void runIndexedAction(() => runtime.adapter.delete(task));
+    if (task && runtime) void runIndexedAction(() => runtime.adapter.delete(task), `Deleted ${task.title}`, "Task could not be deleted. Please try again.");
   };
 
   const checkedItem = (id: string): void => {
+    const item = visibleItems.find((candidate) => candidate.id === id);
     if (mode.phase === "legacy") {
-      updateLegacyItems((items) => items.map((item) => item.id === id ? { ...item, checked: !item.checked } : item));
+      if (item) updateLegacyItems(legacyItems.map((task) => task.id === id ? { ...task, checked: !task.checked } : task), `${item.checked ? "Reopened" : "Completed"} ${item.title}`);
       return;
     }
     const task = indexedItems.find((item) => item.id === id);
-    if (task && runtime) void runIndexedAction(() => runtime.adapter.toggle(task));
+    if (task && runtime) void runIndexedAction(() => runtime.adapter.toggle(task), `${task.status === "completed" ? "Reopened" : "Completed"} ${task.title}`, "Task status could not be saved. Please try again.");
   };
 
   const clearItems = (): void => {
-    if (!window.confirm("Clear all tasks? This cannot be undone.")) return;
-    if (mode.phase === "legacy") updateLegacyItems(() => []);
-    else if (runtime) void runIndexedAction(() => runtime.adapter.clear(indexedItems));
+    if (mutationPending.current || !window.confirm("Clear all tasks? This cannot be undone.")) return;
+    if (mode.phase === "legacy") updateLegacyItems([], "Cleared all tasks");
+    else if (runtime) void runIndexedAction(() => runtime.adapter.clear(indexedItems), "Cleared all tasks", "Tasks could not be cleared. Please try again.");
   };
 
+  const pageTitle = destinations.find(([id]) => id === destination)?.[1] ?? "Today";
+  const isTaskView = destination === "today";
+
   return (
-    <main>
-      <Logo />
+    <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme}>
       <Hero />
-      {storageWarning && <p role="alert" className="mx-5 mt-6 rounded-lg bg-red-900 p-3 text-sm text-white sm:mx-auto sm:max-w-xl">{storageWarning}</p>}
-      {restoring || runtimeLoading ? (
-        <p role="status" className="mx-5 mt-6 rounded-lg bg-gray-800 p-4 text-white sm:mx-auto sm:max-w-xl">Verifying which local task store is authoritative…</p>
-      ) : mode.phase === "legacy" ? (
-        <aside className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl" aria-labelledby="storage-upgrade-title">
-          <h2 id="storage-upgrade-title" className="font-semibold text-white">Optional local storage upgrade</h2>
-          <p className="mt-2">Preview a one-time move to IndexedDB for stronger offline storage. Nothing is imported or activated automatically.</p>
-          <button type="button" className="mt-3 rounded-md border border-gray-400 px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-blue-300" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
-        </aside>
-      ) : mode.phase === "recovery-required" ? (
-        <aside className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl" aria-labelledby="storage-recovery-title">
-          <h2 id="storage-recovery-title" className="font-semibold text-white">Storage recovery required</h2>
-          <p className="mt-2">{mode.message ?? "Storage authority could not be verified."}</p>
-          <p className="mt-2">No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
-          <button type="button" className="mt-3 rounded-md border border-gray-400 px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-blue-300" onClick={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}>Use preserved legacy tasks</button>
-        </aside>
-      ) : mode.phase === "indexeddb-active" ? (
-        <p role="status" className="mx-5 mt-6 rounded-lg border border-gray-600 bg-gray-800 p-4 text-sm text-gray-200 sm:mx-auto sm:max-w-xl">IndexedDB is verified and active.</p>
+      <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
+      {!isTaskView ? (
+        <section className="view-placeholder" aria-labelledby="placeholder-title">
+          <span aria-hidden="true">✦</span><p className="eyebrow">Planned workspace</p>
+          <h2 id="placeholder-title">{pageTitle} is coming next</h2>
+          <p>This destination is ready in the navigation, but its task-management features have not been implemented yet.</p>
+          <a href="#/today" className="primary-button">Return to Today</a>
+        </section>
       ) : (
-        <DynamicImportBoundary onError={(error) => enterRecovery(`Storage controls could not be loaded: ${error.message}.`)}>
-          <Suspense fallback={<p role="status" className="mx-5 mt-6 rounded-lg bg-gray-800 p-4 text-white sm:mx-auto sm:max-w-xl">Loading storage controls…</p>}>
-            <LazyStorageMigrationPanel
-              mode={mode}
-              preview={preview}
-              onPreview={() => void inspectAndPreview()}
-              onCancel={() => { setPreview(null); dispatch({ type: "cancelled" }); }}
-              onConfirm={() => void executeMigration()}
-              onActivate={activateIndexedDb}
-              onRecoverLegacy={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}
-            />
-          </Suspense>
-        </DynamicImportBoundary>
+        <div className="today-view">
+          <section className="welcome-block" aria-labelledby="today-heading">
+            <p className="eyebrow">Your local workspace</p>
+            <h2 id="today-heading">Make today count.</h2>
+            <p>Keep the list short, make the next action clear, and enjoy the momentum.</p>
+          </section>
+          {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
+          {unsavedTitle && mode.phase === "legacy" && <p className="notice">Unsaved task draft: <strong>{unsavedTitle}</strong></p>}
+          {restoring || runtimeLoading ? (
+            <p role="status" className="notice">Verifying which local task store is authoritative…</p>
+          ) : mode.phase === "legacy" ? (
+            <aside className="storage-card" aria-labelledby="storage-upgrade-title">
+              <div><p className="eyebrow">Optional upgrade</p><h2 id="storage-upgrade-title">Stronger offline storage</h2></div>
+              <p>Preview a one-time move to IndexedDB. Nothing is imported or activated automatically.</p>
+              <button type="button" className="secondary-button" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
+            </aside>
+          ) : mode.phase === "recovery-required" ? (
+            <aside className="storage-card recovery-card" aria-labelledby="storage-recovery-title">
+              <h2 id="storage-recovery-title">Storage recovery required</h2>
+              <p>{mode.message ?? "Storage authority could not be verified."}</p>
+              <p>No data was deleted or migrated automatically. Review other open tabs before choosing legacy mode.</p>
+              <button type="button" className="secondary-button" onClick={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }}>Use preserved legacy tasks</button>
+            </aside>
+          ) : mode.phase === "indexeddb-active" ? (
+            <p role="status" className="storage-status"><span aria-hidden="true">✓</span> IndexedDB is verified and active.</p>
+          ) : (
+            <DynamicImportBoundary onError={(error) => enterRecovery(`Storage controls could not be loaded: ${error.message}.`)}>
+              <Suspense fallback={<p role="status" className="notice">Loading storage controls…</p>}>
+                <LazyStorageMigrationPanel mode={mode} preview={preview} onPreview={() => void inspectAndPreview()}
+                  onCancel={() => { setPreview(null); dispatch({ type: "cancelled" }); }} onConfirm={() => void executeMigration()}
+                  onActivate={activateIndexedDb} onRecoverLegacy={() => { setPreview(null); setRecovery(null); dispatch({ type: "recover-to-legacy" }); }} />
+              </Suspense>
+            </DynamicImportBoundary>
+          )}
+          {editable && (
+            <>
+              <form aria-label="Add task form" className="quick-add" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
+                <label htmlFor="new-task" className="sr-only">Add a task</label>
+                <span aria-hidden="true">＋</span>
+                <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
+                <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
+              </form>
+              <List items={visibleItems} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems} />
+            </>
+          )}
+          {recovery && recovery.conflicts.length > 0 && <p role="alert" className="notice notice-error">Migration conflicts were detected. No records were overwritten automatically.</p>}
+        </div>
       )}
-      {editable && (
-        <>
-          <form aria-label="Add task form" className="flex items-center justify-center mt-10" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
-            <label htmlFor="new-task" className="sr-only">Add a task</label>
-            <input id="new-task" type="text" name="text" placeholder="Enter your tasks" className="py-2 px-5 rounded-lg bg-gray-700 text-white tracking-wide" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
-          </form>
-          <List items={visibleItems} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems} />
-        </>
-      )}
-      {recovery && recovery.conflicts.length > 0 && (
-        <p role="alert" className="mx-5 mt-6 rounded-lg bg-red-900 p-3 text-sm text-white sm:mx-auto sm:max-w-xl">Migration conflicts were detected. No records were overwritten automatically.</p>
-      )}
-    </main>
+    </AppShell>
   );
 };
 

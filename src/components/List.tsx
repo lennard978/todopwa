@@ -8,70 +8,39 @@ interface ListProps {
   clearItems: () => void;
 }
 
-export const List = ({
-  items,
-  deleteItem,
-  checkedItem,
-  clearItems,
-}: ListProps): ReactElement => {
+export const List = ({ items, deleteItem, checkedItem, clearItems }: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
+  const completedItems = items.length - remainingItems;
+
+  if (items.length === 0) {
+    return (
+      <section className="empty-state" aria-labelledby="empty-title">
+        <span className="empty-icon" aria-hidden="true">✓</span>
+        <h2 id="empty-title">Your day is clear</h2>
+        <p>Add a task above and give your next step a place to land.</p>
+      </section>
+    );
+  }
 
   return (
-    <>
-      {items.length !== 0 && (
-        <article>
-          <ul className="bg-gray-700 mx-5 rounded-lg mt-10 sm:max-w-xl sm:mx-auto">
-            {items.map((item) => (
-              <li
-                key={item.id}
-                className="todo-list flex items-center px-5 justify-between  border-b border-gray-600"
-              >
-                <input
-                  id={`task-${item.id}`}
-                  onChange={() => checkedItem(item.id)}
-                  type="checkbox"
-                  checked={item.checked}
-                />
-                <label
-                  htmlFor={`task-${item.id}`}
-                  style={
-                    item.checked ? { textDecoration: "line-through" } : undefined
-                  }
-                  className="text-white py-3 tracking-wider initial uppercase"
-                >
-                  {item.title}
-                </label>
-                <button
-                  type="button"
-                  aria-label={`Delete ${item.title}`}
-                  onClick={() => deleteItem(item.id)}
-                  className="text-xl"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="text-red-400"
-                  >
-                    ×
-                  </span>
-                </button>
-              </li>
-            ))}
-
-            <li className="flex items-center justify-between px-5 py-3">
-              <p aria-live="polite" className="text-sm text-gray-400">
-                {remainingItems} {remainingItems === 1 ? "item" : "items"} left
-              </p>
-              <button
-                type="button"
-                className="text-sm text-gray-400"
-                onClick={clearItems}
-              >
-                clear list
-              </button>
-            </li>
-          </ul>
-        </article>
-      )}
-    </>
+    <section className="task-section" aria-labelledby="task-list-title">
+      <div className="section-heading">
+        <div><p className="eyebrow">Focus list</p><h2 id="task-list-title">Tasks</h2></div>
+        <p aria-live="polite"><strong>{remainingItems}</strong> active · {completedItems} completed</p>
+      </div>
+      <ul className="task-list">
+        {items.map((item) => (
+          <li key={item.id} className={`task-row${item.checked ? " is-complete" : ""}`}>
+            <input id={`task-${item.id}`} aria-label={item.title} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
+            <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
+            <button type="button" aria-label={`Delete ${item.title}`} onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>
+          </li>
+        ))}
+        <li className="task-list-footer">
+          <p aria-live="polite">{remainingItems} {remainingItems === 1 ? "item" : "items"} left</p>
+          <button type="button" className="text-button" onClick={clearItems}>clear list</button>
+        </li>
+      </ul>
+    </section>
   );
 };

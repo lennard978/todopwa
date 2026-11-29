@@ -28,7 +28,7 @@ export class DynamicImportBoundary extends Component<
       return (
         <p
           role="alert"
-          className="mx-5 mt-6 rounded-lg bg-red-900 p-3 text-sm text-white sm:mx-auto sm:max-w-xl"
+          className="notice notice-error"
         >
           Storage controls could not be loaded. No storage mode was activated. Reload before retrying.
         </p>
