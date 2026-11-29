@@ -359,7 +359,7 @@ export interface TodoRepositories {
   lists: EntityRepository<TaskList>;
   categories: EntityRepository<Category>;
   tags: EntityRepository<Tag>;
-  taskTags: EntityRepository<TaskTag>;
+  taskTags: TaskTagRepository;
   recurrenceRules: EntityRepository<RecurrenceRule>;
   taskOccurrences: EntityRepository<TaskOccurrence>;
   reminders: EntityRepository<Reminder>;
@@ -369,6 +369,17 @@ export interface TodoRepositories {
   migrationRecords: EntityRepository<MigrationRecord>;
   deletionBatches: EntityRepository<DeletionBatch>;
   applicationMetadata: EntityRepository<ApplicationMetadata>;
+}
+
+interface TaskTagRepository extends EntityRepository<TaskTag> {
+  reassign(id: string, expectedRevision: number): Promise<TaskTag>;
+}
+
+class DexieTaskTagRepository extends DexieEntityRepository<TaskTag> implements TaskTagRepository {
+  reassign(id: string, expectedRevision: number): Promise<TaskTag> {
+    // Restore only this assignment. A shared deletion batch can contain unrelated records.
+    return this.writeRevision(id, expectedRevision, { deletedAt: null, deletionBatchId: null });
+  }
 }
 
 export function createTodoRepositories(
@@ -401,7 +412,7 @@ export function createTodoRepositories(
     lists: repository(database.lists, taskListSchema),
     categories: repository(database.categories, categorySchema),
     tags: repository(database.tags, tagSchema),
-    taskTags: repository(database.taskTags, taskTagSchema),
+    taskTags: new DexieTaskTagRepository(database, database.taskTags, taskTagSchema, dependencies, integrity),
     recurrenceRules: repository(database.recurrenceRules, recurrenceRuleSchema),
     taskOccurrences: repository(database.taskOccurrences, taskOccurrenceSchema),
     reminders: repository(database.reminders, reminderSchema),

@@ -28,10 +28,78 @@ test("opens with focus and cancels without writing", () => {
   render(<App />);
   const trigger = open();
   expect(screen.getByRole("dialog", { name: "Edit task" })).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Description" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add task with details" })).not.toBeInTheDocument();
   expect(titleInput()).toHaveFocus();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(trigger).toHaveFocus();
   expect(write).not.toHaveBeenCalled();
+});
+
+test("detailed creation retains the quick-add draft, rolls through failure, and submits only unique selections", async () => {
+  localStorage.setItem(CUTOVER_STATE_KEY, metadata);
+  const createDetailed = vi.fn().mockRejectedValueOnce(new Error("write failed")).mockResolvedValueOnce(undefined);
+  const runtime = {
+    stateStorage: localStorage,
+    verifyActivation: vi.fn().mockResolvedValue({ valid: true }),
+    adapter: { createDetailed, observe: vi.fn((publish) => { publish([]); return () => undefined; }) },
+  } as unknown as ProductionStorageRuntime;
+  render(<App runtime={runtime} />);
+  const quickAdd = await screen.findByRole("textbox", { name: "Add a task" });
+  fireEvent.change(quickAdd, { target: { value: "Quick draft" } });
+  const openCreator = screen.getByRole("button", { name: "Add task with details" });
+  openCreator.focus();
+  fireEvent.click(openCreator);
+  expect(titleInput()).toHaveFocus();
+  expect(titleInput()).toHaveValue("Quick draft");
+  fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Résumé\nSecond line" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Priority" }), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2028-02-29" } });
+  const tag = screen.getByRole("textbox", { name: "New tag name" });
+  fireEvent.change(tag, { target: { value: "Café" } });
+  fireEvent.keyDown(tag, { key: "Enter" });
+  fireEvent.change(tag, { target: { value: "CAFE\u0301" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
+  expect(screen.getByText("That tag is already assigned.")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Remove tag Café" })).toHaveLength(1);
+  const create = screen.getByRole("button", { name: "Create task" });
+  fireEvent.click(create);
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be created");
+  expect(screen.getByRole("textbox", { name: "Description" })).toHaveValue("Résumé\nSecond line");
+  expect(quickAdd).toHaveValue("Quick draft");
+  fireEvent.click(create);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(createDetailed).toHaveBeenCalledTimes(2);
+  expect(createDetailed).toHaveBeenLastCalledWith("Quick draft", {
+    notes: "Résumé\nSecond line", priority: 3, dueDate: "2028-02-29", tags: [{ id: null, name: "Café" }],
+  });
+  expect(openCreator).toHaveFocus();
+  expect(quickAdd).toHaveValue("");
+  expect(localStorage.getItem("items")).toBe(raw);
+});
+
+test("a detailed draft cannot write after authority changes, and discarding keeps legacy bytes intact", async () => {
+  localStorage.setItem(CUTOVER_STATE_KEY, metadata);
+  const createDetailed = vi.fn();
+  const runtime = {
+    stateStorage: localStorage,
+    verifyActivation: vi.fn().mockResolvedValue({ valid: true }),
+    adapter: { createDetailed, observe: vi.fn((publish) => { publish([]); return () => undefined; }) },
+  } as unknown as ProductionStorageRuntime;
+  render(<App runtime={runtime} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add task with details" }));
+  draft("Unsaved task");
+  fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "Keep my notes" } });
+  localStorage.setItem(CUTOVER_STATE_KEY, "{changed");
+  fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Storage mode changed");
+  expect(screen.getByRole("textbox", { name: "Description" })).toHaveValue("Keep my notes");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(createDetailed).not.toHaveBeenCalled();
+  expect(localStorage.getItem("items")).toBe(raw);
 });
 
 test("unchanged save performs no write", async () => {

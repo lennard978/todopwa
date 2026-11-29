@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TASK_TITLE_LIMIT } from "../task-title";
+import { DESCRIPTION_LIMIT, TAG_NAME_LIMIT } from "../task-details";
 import type {
   ActivityEvent,
   ApplicationMetadata,
@@ -48,7 +49,7 @@ export const taskSchema: z.ZodType<Task> = z.object({
     .min(1)
     .max(TASK_TITLE_LIMIT)
     .refine((title) => title.trim().length > 0, "Title cannot be whitespace only"),
-  notes: z.string().max(20_000).nullable(),
+  notes: z.string().max(DESCRIPTION_LIMIT).nullable(),
   status: z.enum(["active", "completed", "cancelled"]),
   priority: z.union([
     z.literal(0),
@@ -94,8 +95,8 @@ export const categorySchema: z.ZodType<Category> = z.object({
 
 export const tagSchema: z.ZodType<Tag> = z.object({
   ...entityFields,
-  name: z.string().trim().min(1).max(100),
-  normalizedName: z.string().trim().min(1).max(100),
+  name: z.string().trim().min(1).max(TAG_NAME_LIMIT),
+  normalizedName: z.string().trim().min(1).max(TAG_NAME_LIMIT),
   color: colorSchema,
 });
 

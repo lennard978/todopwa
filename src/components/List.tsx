@@ -1,17 +1,37 @@
 import type { ReactElement } from "react";
 import type { Task } from "../types";
+import { dateStatus, localCalendarDate, priorityLabels, type TaskDetails } from "../task-details";
 
 interface ListProps {
   items: Task[];
+  details?: ReadonlyMap<string, TaskDetails> | undefined;
   deleteItem: (id: string) => void;
   editItem: (item: Task) => void;
   checkedItem: (id: string) => void;
   clearItems: () => void;
 }
 
-export const List = ({ items, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+function CardDetails({ details, completed, today }: { details: TaskDetails; completed: boolean; today: string }) {
+  const { notes, priority, dueDate, tags } = details;
+  const status = dateStatus(dueDate, completed, today);
+  return <>
+    {notes && <p className="task-description">{notes}</p>}
+    {(priority > 0 || dueDate || tags.length > 0) && <ul className="task-chips" aria-label="Task details">
+      {priority > 0 && <li className="task-priority">{priorityLabels[priority]} priority</li>}
+      {dueDate && <li className={status ? "task-deadline" : undefined}>
+        {status || "Due"} · <time dateTime={dueDate}>{dateFormat.format(new Date(`${dueDate}T00:00:00.000Z`))}</time>
+      </li>}
+      {tags.map((tag) => <li key={tag.id} className="task-tag"><span className="sr-only">Tag: </span>{tag.name}</li>)}
+    </ul>}
+  </>;
+}
+
+export const List = ({ items, details, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
   const completedItems = items.length - remainingItems;
+  const today = localCalendarDate(new Date());
 
   if (items.length === 0) {
     return (
@@ -30,16 +50,22 @@ export const List = ({ items, deleteItem, editItem, checkedItem, clearItems }: L
         <p aria-live="polite"><strong>{remainingItems}</strong> active · {completedItems} completed</p>
       </div>
       <ul className="task-list">
-        {items.map((item) => (
+        {items.map((item) => {
+          const metadata = details?.get(item.id);
+          return (
           <li key={item.id} className={`task-row${item.checked ? " is-complete" : ""}`}>
             <input id={`task-${item.id}`} aria-label={item.title} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
-            <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
+            <div className="task-summary">
+              <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
+              {metadata && <CardDetails details={metadata} completed={item.checked} today={today} />}
+            </div>
             <div className="task-actions">
               <button type="button" aria-label={`Edit ${item.title}`} onClick={() => editItem(item)} className="text-button">Edit</button>
               <button type="button" aria-label={`Delete ${item.title}`} onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>
             </div>
           </li>
-        ))}
+          );
+        })}
         <li className="task-list-footer">
           <p aria-live="polite">{remainingItems} {remainingItems === 1 ? "item" : "items"} left</p>
           <button type="button" className="text-button" onClick={clearItems}>clear list</button>

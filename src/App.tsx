@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactElement } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import Hero from "./components/Hero";
 import { AppShell, destinations, type Destination } from "./components/AppShell";
@@ -6,6 +6,7 @@ import { DynamicImportBoundary } from "./components/DynamicImportBoundary";
 import { List } from "./components/List";
 import { TaskEditor, type EditResult } from "./components/TaskEditor";
 import { validateTaskTitle } from "./task-title";
+import { emptyDetails, linkVersions, tagsByTask, taskDetails, type TagSnapshot, type TaskDetails } from "./task-details";
 import { holdStorageAuthority, STORAGE_AUTHORITY_LOCK, withStorageAuthority } from "./cutover/authority-coordinator";
 import {
   CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, parsePersistedState, persistStorageMode, restoreStorageMode,
@@ -21,6 +22,9 @@ import { useTheme } from "./theme";
 const STORAGE_KEY = "items";
 type EditSnapshot = {
   task: Task;
+  creating: boolean;
+  details: TaskDetails | undefined;
+  links: string | undefined;
   revision: number | null;
   authority: string | null;
   generation: number;
@@ -95,6 +99,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [storedState] = useState(loadStoredItems);
   const [legacyItems, setLegacyItems] = useState(() => storedState.items);
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
+  const [tagSnapshot, setTagSnapshot] = useState<TagSnapshot>({ tags: [], links: [] });
+  const indexedDetails = useMemo(() => {
+    const assignments = tagsByTask(tagSnapshot);
+    return new Map(indexedItems.map((task) => [task.id, taskDetails(task, assignments.get(task.id) ?? [])]));
+  }, [indexedItems, tagSnapshot]);
   const [storageWarning, setStorageWarning] = useState(storedState.warning);
   const [announcement, setAnnouncement] = useState("");
   const [editor, setEditor] = useState<EditSnapshot | null>(null);
@@ -224,7 +233,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
     return runtime.adapter.observe(setIndexedItems, (error) => {
       setStorageWarning(`IndexedDB update failed: ${error.message}`);
-    });
+    }, setTagSnapshot);
   }, [mode.phase, restoring, runtime]);
 
   useEffect(() => { submissionPending.current = false; }, [text]);
@@ -440,11 +449,12 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const editorUnavailable = !!editor && (!editable || editor.generation !== authorityGeneration ||
     (editor.revision === null ? mode.phase !== "legacy" : mode.phase !== "indexeddb-active"));
 
-  const openEditor = (task: Task): void => {
+  const openEditor = (task: Task | null): void => {
     if (!editable || mutationPending.current) return;
     try {
-      const revision = mode.phase === "indexeddb-active" ? indexedItems.find(({ id }) => id === task.id)?.revision : null;
-      if (revision === undefined) return;
+      const indexed = mode.phase === "indexeddb-active";
+      const indexedTask = indexed && task ? indexedItems.find(({ id }) => id === task.id) : undefined;
+      if ((indexed && task && !indexedTask) || (!indexed && !task)) return;
       const authority = stateStorage.getItem(CUTOVER_STATE_KEY);
       const persisted: unknown = authority === null ? null : JSON.parse(authority);
       const isRestoredPreview = mode.phase === "legacy" && authority !== null && authority === restoredPreview.current;
@@ -457,7 +467,15 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         return;
       }
       if (authority === null && mode.phase !== "legacy") return;
-      setEditor({ task, revision, authority, generation: authorityGeneration });
+      setEditor({
+        task: task ?? { id: "", title: text, checked: false },
+        creating: task === null,
+        revision: indexed ? indexedTask?.revision ?? 0 : null,
+        details: indexedTask ? indexedDetails.get(indexedTask.id) : indexed ? emptyDetails : undefined,
+        links: indexedTask ? linkVersions(tagSnapshot.links, indexedTask.id) : undefined,
+        authority,
+        generation: authorityGeneration,
+      });
     } catch {
       setStorageWarning("Storage mode could not be checked. Try again before editing.");
     }
@@ -482,17 +500,20 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       if (!task) return missingTask;
       setEditor({ ...editor, task });
     } else {
-      const task = (await runtime?.adapter.list())?.find(({ id }) => id === editor.task.id);
-      if (!task) return missingTask;
-      setEditor({ ...editor, task: { id: task.id, title: task.title, checked: task.status === "completed" }, revision: task.revision });
+      const current = await runtime?.adapter.readDetails(editor.task.id);
+      if (!current) return missingTask;
+      const { task, snapshot } = current;
+      setEditor({ ...editor, task: { id: task.id, title: task.title, checked: task.status === "completed" }, revision: task.revision,
+        details: taskDetails(task, tagsByTask(snapshot).get(task.id) ?? []), links: linkVersions(snapshot.links, task.id) });
     }
     return { ok: true };
   };
 
-  const saveEditLocked = async (title: string): Promise<EditResult> => {
+  const saveEditLocked = async (title: string, details?: TaskDetails): Promise<EditResult> => {
     if (!editor || !editorHasAuthority()) return authorityError;
-    if (title === editor.task.title) return { ok: true };
-    const success = `Updated ${title}`;
+    const detailsChanged = JSON.stringify(details) !== JSON.stringify(editor.details);
+    if (!editor.creating && title === editor.task.title && !detailsChanged) return { ok: true };
+    const success = `${editor.creating ? "Added" : "Updated"} ${title}`;
     setAnnouncement("");
     setStorageWarning(null);
     if (editor.revision === null) {
@@ -513,20 +534,28 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       try {
         const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
         if (verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint || !editorHasAuthority()) return authorityError;
-        await runtime.adapter.rename(editor.task.id, editor.revision, title);
+        if (editor.creating && details) {
+          await runtime.adapter.createDetailed(title, details);
+          setText((current) => current === editor.task.title ? "" : current);
+        } else if (detailsChanged && details && editor.links !== undefined) {
+          await runtime.adapter.saveDetails(editor.task.id, editor.revision, editor.links, title, details);
+        } else {
+          await runtime.adapter.rename(editor.task.id, editor.revision, title);
+        }
         setAnnouncement(success);
       } catch (error) {
         if (isStorageConflict(error)) return { ok: false, conflict: true, message: "This task changed in another tab. Review the latest version before trying again." };
         if (typeof error === "object" && error !== null && "code" in error && error.code === "not-found") return missingTask;
-        return { ok: false, message: "The title could not be saved. Try again." };
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "validation-failed") return { ok: false, message: errorMessage(error) };
+        return { ok: false, message: editor.creating ? "The task could not be created. Try again." : detailsChanged ? "The task details could not be saved. Try again." : "The title could not be saved. Try again." };
       } finally {
         mutationPending.current = false;
       }
     }
     return { ok: true };
   };
-  const saveEdit = (title: string): Promise<EditResult> =>
-    coordinated(() => saveEditLocked(title)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
+  const saveEdit = (title: string, details?: TaskDetails): Promise<EditResult> =>
+    coordinated(() => saveEditLocked(title, details)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
 
   const deleteItem = (id: string): void => {
     const item = visibleItems.find((candidate) => candidate.id === id);
@@ -599,7 +628,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           ) : mode.phase === "legacy" ? (
             <aside className="storage-card" aria-labelledby="storage-upgrade-title">
               <div><p className="eyebrow">Optional upgrade</p><h2 id="storage-upgrade-title">Stronger offline storage</h2></div>
-              <p>Preview a one-time move to IndexedDB. Nothing is imported or activated automatically.</p>
+              <p>Descriptions, priorities, due dates, and tags require this optional storage upgrade. Nothing is imported or activated automatically.</p>
               <button type="button" className="secondary-button" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
             </aside>
           ) : mode.phase === "recovery-required" ? (
@@ -628,7 +657,9 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
                 <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
                 <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
               </form>
-              <List items={visibleItems} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems} />
+              {mode.phase === "indexeddb-active" && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
+              <List items={visibleItems} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
+                details={mode.phase === "indexeddb-active" ? indexedDetails : undefined} />
             </>
           )}
           {!editable && (waiting || !navigator.locks) && mode.phase === "legacy" && legacyItems.length > 0 && (
@@ -637,7 +668,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           {recovery && recovery.conflicts.length > 0 && <p role="alert" className="notice notice-error">Migration conflicts were detected. No records were overwritten automatically.</p>}
         </div>
       )}
-      {editor && <TaskEditor title={editor.task.title} completed={editor.task.checked} unavailable={editorUnavailable} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
+      {editor && <TaskEditor title={editor.task.title} completed={editor.task.checked} creating={editor.creating}
+        details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
     </AppShell>
   );
 };
