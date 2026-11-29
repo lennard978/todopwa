@@ -1,10 +1,16 @@
 import type { ReactElement } from "react";
 import type { Task } from "../types";
 import { dateStatus, localCalendarDate, priorityLabels, type TaskDetails } from "../task-details";
+import type { Subtask } from "../data/models";
+import { SubtaskPreview } from "./Subtasks";
 
 interface ListProps {
   items: Task[];
   details?: ReadonlyMap<string, TaskDetails> | undefined;
+  subtasks?: ReadonlyMap<string, Subtask[]> | undefined;
+  hasTasks?: boolean;
+  showClear?: boolean;
+  moveTask?: ((index: number, direction: -1 | 1) => void) | undefined;
   deleteItem: (id: string) => void;
   editItem: (item: Task) => void;
   checkedItem: (id: string) => void;
@@ -28,7 +34,7 @@ function CardDetails({ details, completed, today }: { details: TaskDetails; comp
   </>;
 }
 
-export const List = ({ items, details, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
+export const List = ({ items, details, subtasks, hasTasks = false, showClear = true, moveTask, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
   const completedItems = items.length - remainingItems;
   const today = localCalendarDate(new Date());
@@ -37,8 +43,8 @@ export const List = ({ items, details, deleteItem, editItem, checkedItem, clearI
     return (
       <section className="empty-state" aria-labelledby="empty-title">
         <span className="empty-icon" aria-hidden="true">✓</span>
-        <h2 id="empty-title">Your day is clear</h2>
-        <p>Add a task above and give your next step a place to land.</p>
+        <h2 id="empty-title">{hasTasks ? "No matching tasks" : "Your day is clear"}</h2>
+        <p>{hasTasks ? "Try another search or clear your filters." : "Add a task above and give your next step a place to land."}</p>
       </section>
     );
   }
@@ -50,15 +56,23 @@ export const List = ({ items, details, deleteItem, editItem, checkedItem, clearI
         <p aria-live="polite"><strong>{remainingItems}</strong> active · {completedItems} completed</p>
       </div>
       <ul className="task-list">
-        {items.map((item) => {
+        {items.map((item, index) => {
           const metadata = details?.get(item.id);
+          const children = subtasks?.get(item.id);
           return (
           <li key={item.id} className={`task-row${item.checked ? " is-complete" : ""}`}>
             <input id={`task-${item.id}`} aria-label={item.title} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
             <div className="task-summary">
               <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
               {metadata && <CardDetails details={metadata} completed={item.checked} today={today} />}
+              {!!children?.length && <SubtaskPreview items={children} />}
             </div>
+            {moveTask && items.length > 1 && <div className="move-controls task-moves">
+              <button type="button" className="secondary-button" aria-label={`Move ${item.title} up`} aria-disabled={index === 0}
+                onClick={() => { if (index > 0) moveTask(index, -1); }}>↑</button>
+              <button type="button" className="secondary-button" aria-label={`Move ${item.title} down`} aria-disabled={index + 1 === items.length}
+                onClick={() => { if (index + 1 < items.length) moveTask(index, 1); }}>↓</button>
+            </div>}
             <div className="task-actions">
               <button type="button" aria-label={`Edit ${item.title}`} onClick={() => editItem(item)} className="text-button">Edit</button>
               <button type="button" aria-label={`Delete ${item.title}`} onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>
@@ -68,7 +82,7 @@ export const List = ({ items, details, deleteItem, editItem, checkedItem, clearI
         })}
         <li className="task-list-footer">
           <p aria-live="polite">{remainingItems} {remainingItems === 1 ? "item" : "items"} left</p>
-          <button type="button" className="text-button" onClick={clearItems}>clear list</button>
+          {showClear && <button type="button" className="text-button" onClick={clearItems}>clear list</button>}
         </li>
       </ul>
     </section>

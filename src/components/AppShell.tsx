@@ -53,8 +53,6 @@ export function AppShell({ active, title, theme, onThemeChange, children }: AppS
         <header className="topbar">
           <div><p className="eyebrow">My workspace</p><h1>{title}</h1></div>
           <div className="topbar-actions">
-            <button type="button" className="search-placeholder" disabled aria-describedby="search-status"><span aria-hidden="true">⌕</span> Search</button>
-            <span id="search-status" className="sr-only">Search is planned for a future checkpoint.</span>
             <label className="theme-control"><span className="sr-only">Theme</span>
               <select aria-label="Theme" value={theme} onChange={(event) => onThemeChange(event.target.value as ThemePreference)}>
                 <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>

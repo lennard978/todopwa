@@ -5,14 +5,17 @@ import { AppShell, destinations, type Destination } from "./components/AppShell"
 import { DynamicImportBoundary } from "./components/DynamicImportBoundary";
 import { List } from "./components/List";
 import { TaskEditor, type EditResult } from "./components/TaskEditor";
+import type { SubtaskAction } from "./components/Subtasks";
+import { TaskViewControls } from "./components/TaskViewControls";
 import { validateTaskTitle } from "./task-title";
-import { emptyDetails, linkVersions, tagsByTask, taskDetails, type TagSnapshot, type TaskDetails } from "./task-details";
+import { emptyDetails, linkVersions, localCalendarDate, tagsByTask, taskDetails, type TagSnapshot, type TaskDetails } from "./task-details";
+import { emptyFilters, hasFilters, indexTasks, legacySorts, moveItem, organizeTasks, readSort, searchTerms, SORT_KEY, type Sort } from "./task-organization";
 import { holdStorageAuthority, STORAGE_AUTHORITY_LOCK, withStorageAuthority } from "./cutover/authority-coordinator";
 import {
   CUTOVER_STATE_KEY, initialStorageMode, isRestoringStorageMode, parsePersistedState, persistStorageMode, restoreStorageMode,
   transitionStorageMode, type StorageModeEvent, type StorageModeState,
 } from "./cutover/storage-mode";
-import type { Task as IndexedTask } from "./data/models";
+import type { Subtask, Task as IndexedTask } from "./data/models";
 import type { MigrationPreview, MigrationRecoveryReport } from "./data/migration-controller";
 import type { ProductionStorageRuntime } from "./production-storage";
 import { isUpdateReady, setUpdateBlocked, subscribeToUpdate } from "./serviceWorkerUpdateGuard";
@@ -99,6 +102,19 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [storedState] = useState(loadStoredItems);
   const [legacyItems, setLegacyItems] = useState(() => storedState.items);
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
+  const [subtasks, setSubtasks] = useState<Subtask[]>([]);
+  const subtasksByParent = useMemo(() => {
+    const groups = new Map<string, Subtask[]>();
+    for (const subtask of subtasks) {
+      const siblings = groups.get(subtask.taskId);
+      if (siblings) siblings.push(subtask);
+      else groups.set(subtask.taskId, [subtask]);
+    }
+    return groups;
+  }, [subtasks]);
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(emptyFilters);
+  const [preferredSort, setPreferredSort] = useState(readSort);
   const [tagSnapshot, setTagSnapshot] = useState<TagSnapshot>({ tags: [], links: [] });
   const indexedDetails = useMemo(() => {
     const assignments = tagsByTask(tagSnapshot);
@@ -233,7 +249,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
     return runtime.adapter.observe(setIndexedItems, (error) => {
       setStorageWarning(`IndexedDB update failed: ${error.message}`);
-    }, setTagSnapshot);
+    }, setTagSnapshot, setSubtasks);
   }, [mode.phase, restoring, runtime]);
 
   useEffect(() => { submissionPending.current = false; }, [text]);
@@ -443,9 +459,23 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     setRecovery(null);
     dispatch({ type: "recover-to-legacy" });
   };
-  const indexedListItems: Task[] = indexedItems.map(({ id, status, title }) => ({ id, checked: status === "completed", title }));
+  const indexedListItems = useMemo(() => indexedItems.map(({ id, status, title }) =>
+    ({ id, checked: status === "completed", title })), [indexedItems]);
   const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || mode.phase === "indexeddb-active");
-  const visibleItems = mode.phase === "indexeddb-active" ? indexedListItems : legacyItems;
+  const rich = mode.phase === "indexeddb-active";
+  const visibleItems = rich ? indexedListItems : legacyItems;
+  const allowedFilters = useMemo(() => rich ? filters : { ...emptyFilters, status: filters.status }, [rich, filters]);
+  const sort = rich || legacySorts.includes(preferredSort) ? preferredSort : "manual";
+  const filteredView = hasFilters(allowedFilters) || searchTerms(query).length > 0;
+  const canMove = !filteredView && sort === "manual";
+  const taskIndex = useMemo(() => indexTasks(visibleItems, rich ? indexedDetails : undefined, indexedItems, subtasksByParent),
+    [visibleItems, rich, indexedDetails, indexedItems, subtasksByParent]);
+  const today = localCalendarDate(new Date());
+  const results = useMemo(() => organizeTasks(taskIndex, query, allowedFilters, sort, today), [taskIndex, query, allowedFilters, sort, today]);
+  const changeSort = (value: Sort) => {
+    setPreferredSort(value);
+    try { localStorage.setItem(SORT_KEY, value); } catch { /* The current view still works. */ }
+  };
   const editorUnavailable = !!editor && (!editable || editor.generation !== authorityGeneration ||
     (editor.revision === null ? mode.phase !== "legacy" : mode.phase !== "indexeddb-active"));
 
@@ -557,6 +587,49 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const saveEdit = (title: string, details?: TaskDetails): Promise<EditResult> =>
     coordinated(() => saveEditLocked(title, details)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
 
+  const performSubtask = async (action: SubtaskAction): Promise<string | null> => {
+    if (!editor || !runtime || mutationPending.current) return "Task storage is busy. Try again.";
+    mutationPending.current = true;
+    try {
+      await coordinated(async () => {
+        const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
+        if (!editorHasAuthority() || verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint) {
+          throw new Error("Storage mode changed. Reopen the editor before making changes.");
+        }
+        const parent = editor.task.id;
+        if ("item" in action && action.item.taskId !== parent) throw new Error("This subtask does not belong to the open task.");
+        const adapter = runtime.adapter;
+        switch (action.type) {
+          case "add": await adapter.addSubtask(parent, action.title); break;
+          case "edit": await adapter.updateSubtask(action.item, { title: action.title }); break;
+          case "toggle": await adapter.updateSubtask(action.item, { checked: !action.item.checked }); break;
+          case "delete": await adapter.deleteSubtask(action.item); break;
+          case "move": await adapter.moveSubtask(parent, subtasksByParent.get(parent) ?? [], action.index, action.direction); break;
+        }
+      });
+      return null;
+    } catch (error) {
+      return isStorageConflict(error) ? "Subtasks changed in another tab. Review the current list before trying again." :
+        `Subtask change could not be saved. ${errorMessage(error)}`;
+    } finally {
+      mutationPending.current = false;
+    }
+  };
+
+  const moveTask = (index: number, direction: -1 | 1): void => {
+    const item = visibleItems[index];
+    if (!canMove || !item || !visibleItems[index + direction]) return;
+    const success = `Moved ${item.title} ${direction < 0 ? "up" : "down"}.`;
+    if (rich && runtime) {
+      void runIndexedAction(() => runtime.adapter.moveTask(indexedItems, index, direction), success, "Task order could not be saved. Try again.");
+    } else if (!rich) {
+      void mutateLegacy((current) => {
+        if (JSON.stringify(current) !== JSON.stringify(legacyItems)) throw new Error("Task order changed in another tab. Try again.");
+        return moveItem(current, index, direction);
+      }, success);
+    }
+  };
+
   const deleteItem = (id: string): void => {
     const item = visibleItems.find((candidate) => candidate.id === id);
     if (mode.phase === "legacy") {
@@ -628,7 +701,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           ) : mode.phase === "legacy" ? (
             <aside className="storage-card" aria-labelledby="storage-upgrade-title">
               <div><p className="eyebrow">Optional upgrade</p><h2 id="storage-upgrade-title">Stronger offline storage</h2></div>
-              <p>Descriptions, priorities, due dates, and tags require this optional storage upgrade. Nothing is imported or activated automatically.</p>
+              <p>Subtasks, advanced filters, and rich task details require this optional storage upgrade. Nothing is imported or activated automatically.</p>
               <button type="button" className="secondary-button" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
             </aside>
           ) : mode.phase === "recovery-required" ? (
@@ -658,8 +731,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
                 <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
               </form>
               {mode.phase === "indexeddb-active" && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
-              <List items={visibleItems} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
-                details={mode.phase === "indexeddb-active" ? indexedDetails : undefined} />
+              <TaskViewControls query={query} onQuery={setQuery} filters={allowedFilters} onFilters={setFilters}
+                sort={sort} onSort={changeSort} rich={rich} tags={tagSnapshot.tags} count={results.length} />
+              <List items={results} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
+                details={rich ? indexedDetails : undefined} subtasks={rich ? subtasksByParent : undefined}
+                hasTasks={visibleItems.length > 0} moveTask={canMove ? moveTask : undefined} showClear={!filteredView} />
             </>
           )}
           {!editable && (waiting || !navigator.locks) && mode.phase === "legacy" && legacyItems.length > 0 && (
@@ -669,7 +745,9 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         </div>
       )}
       {editor && <TaskEditor title={editor.task.title} completed={editor.task.checked} creating={editor.creating}
-        details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
+        details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable}
+        subtaskItems={editor.revision !== null && !editor.creating ? subtasksByParent.get(editor.task.id) ?? [] : undefined}
+        onSubtask={performSubtask} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
     </AppShell>
   );
 };

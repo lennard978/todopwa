@@ -68,7 +68,7 @@ export const taskSchema: z.ZodType<Task> = z.object({
 export const subtaskSchema: z.ZodType<Subtask> = z.object({
   ...orderedEntityFields,
   taskId: entityIdSchema,
-  title: z.string().trim().min(1).max(500),
+  title: z.string().trim().min(1).max(TASK_TITLE_LIMIT),
   checked: z.boolean(),
 });
 

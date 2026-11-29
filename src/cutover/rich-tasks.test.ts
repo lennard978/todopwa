@@ -92,3 +92,40 @@ test("validates Gregorian dates and treats deadlines as a calendar date across m
   expect(dateStatus("2026-03-08", true, "2026-03-09")).toBe("");
   await expect(adapter.createDetailed("Invalid date", { ...emptyDetails, dueDate: "2026-02-29" })).rejects.toMatchObject({ code: "validation-failed" });
 });
+
+test("validates, edits, completes, reopens, reorders and cascades subtasks without rewriting the parent", async () => {
+  const parent = await adapter.createDetailed("Parent", rich);
+  const first = await adapter.addSubtask(parent.id, "  東京  ");
+  const second = await adapter.addSubtask(parent.id, "Other");
+  const edited = await adapter.updateSubtask(first, { title: "Café" });
+  expect(edited.title).toBe("Café");
+  const checked = await adapter.updateSubtask(edited, { checked: true });
+  await expect(adapter.updateSubtask(edited, { checked: false })).rejects.toMatchObject({ code: "conflict" });
+  expect((await adapter.updateSubtask(checked, { checked: false })).checked).toBe(false);
+  const snapshot = await repositories.subtasks.list();
+  await adapter.moveSubtask(parent.id, snapshot, 0, 1);
+  expect((await repositories.subtasks.list()).map(({ id }) => id)).toEqual([second.id, first.id]);
+  await expect(adapter.moveSubtask(parent.id, snapshot, 0, 1)).rejects.toMatchObject({ code: "conflict" });
+  expect(await repositories.tasks.get(parent.id)).toEqual(parent);
+  const current = (await repositories.subtasks.list()).find(({ id }) => id === first.id);
+  if (!current) throw new Error("Expected the reordered subtask.");
+  await adapter.deleteSubtask(current);
+  expect(await repositories.subtasks.list()).toHaveLength(1);
+  await adapter.delete(parent);
+  expect(await repositories.subtasks.list()).toHaveLength(0);
+  await expect(adapter.addSubtask(parent.id, "Orphan")).rejects.toMatchObject({ code: "not-found" });
+});
+
+test("rejects stale move snapshots and rolls back a failed second write", async () => {
+  const first = await adapter.create("First");
+  const second = await adapter.create("Second");
+  const snapshot = await adapter.list();
+  database.tasks.hook("updating", (_changes, id) => {
+    if (id === first.id) throw new DOMException("Synthetic failure", "QuotaExceededError");
+  });
+  await expect(adapter.moveTask(snapshot, 0, 1)).rejects.toMatchObject({ code: "quota-exceeded" });
+  expect(await adapter.list()).toEqual(snapshot);
+  await adapter.toggle(second);
+  await expect(adapter.moveTask(snapshot, 0, 1)).rejects.toMatchObject({ code: "conflict" });
+  expect((await adapter.list()).map(({ id }) => id)).toEqual([second.id, first.id]);
+});
