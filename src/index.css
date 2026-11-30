@@ -202,6 +202,28 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .workspace-nav ul { padding-inline-start: .9rem; margin: 0; list-style: none; }
 .workspace-nav a { display: block; padding: .6rem .3rem; min-height: 44px; }
 .workspace-nav [aria-current="page"] { color: var(--accent-foreground); font-weight: 750; }
+.dashboard { margin-bottom: 1rem; overflow-wrap: anywhere; }
+.dashboard time, .task-context { color: var(--muted); }
+.dashboard-grid, .dashboard-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .65rem; }
+.dashboard-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.dashboard-grid a, .dashboard-panel { min-width: 0; padding: .85rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.dashboard-grid a { display: grid; gap: .3rem; font-weight: 650; text-decoration: none; }
+.dashboard-grid a:hover, .dashboard-grid a:focus-visible { border-color: var(--accent-foreground); }
+.dashboard-grid strong { font-size: 1.6rem; color: var(--accent-foreground); }
+.dashboard-panel { margin-top: .65rem; }
+.dashboard-panel h3 { margin: 0 0 .5rem; }
+.dashboard-panel a { display: inline-flex; align-items: center; min-height: 44px; }
+.dashboard-panel progress { max-width: 100%; accent-color: var(--accent-action); }
+.dashboard-task { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.dashboard-task button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.smart-group { padding: .65rem 1rem; background: var(--surface-muted); }
+.smart-group h3 { margin: 0; font-size: .95rem; }
+.task-context { margin: .25rem 0; font-size: .8rem; overflow-wrap: anywhere; }
+.global-search-field { display: grid; gap: .35rem; margin-top: .7rem; }
+.global-search-field input { width: 100%; min-width: 0; min-height: 44px; padding: .4rem .6rem; border: 1px solid var(--muted); border-radius: .6rem; color: var(--text); background: var(--canvas); }
+.global-search section { display: grid; gap: .35rem; margin-top: .6rem; }
+.global-search .secondary-button { overflow-wrap: anywhere; text-align: start; }
+.topbar-actions { flex-wrap: wrap; max-width: 100%; }
 .topbar > :first-child { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 680px) {
   .workspace-nav { display: none; }

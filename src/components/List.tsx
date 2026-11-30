@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { Fragment, type ReactElement } from "react";
 import type { Task } from "../types";
 import { dateStatus, localCalendarDate, priorityLabels, type TaskDetails } from "../task-details";
 import type { Subtask } from "../data/models";
@@ -10,6 +10,10 @@ interface ListProps {
   subtasks?: ReadonlyMap<string, Subtask[]> | undefined;
   hasTasks?: boolean;
   showClear?: boolean;
+  groupLabels?: ReadonlyMap<string, string> | undefined;
+  contexts?: ReadonlyMap<string, string> | undefined;
+  day?: string;
+  emptyMessage?: string | undefined;
   moveTask?: ((index: number, direction: -1 | 1) => void) | undefined;
   deleteItem: (id: string) => void;
   editItem: (item: Task) => void;
@@ -34,17 +38,18 @@ function CardDetails({ details, completed, today }: { details: TaskDetails; comp
   </>;
 }
 
-export const List = ({ items, details, subtasks, hasTasks = false, showClear = true, moveTask, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
+export const List = ({ items, details, subtasks, hasTasks = false, showClear = true, groupLabels, contexts, day,
+  emptyMessage, moveTask, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
   const completedItems = items.length - remainingItems;
-  const today = localCalendarDate(new Date());
+  const today = day ?? localCalendarDate(new Date());
 
   if (items.length === 0) {
     return (
       <section className="empty-state" aria-labelledby="empty-title">
         <span className="empty-icon" aria-hidden="true">✓</span>
         <h2 id="empty-title">{hasTasks ? "No matching tasks" : "Your day is clear"}</h2>
-        <p>{hasTasks ? "Try another search or clear your filters." : "Add a task above and give your next step a place to land."}</p>
+        <p>{hasTasks ? "Try another search or clear your filters." : emptyMessage ?? "Add a task above and give your next step a place to land."}</p>
       </section>
     );
   }
@@ -59,11 +64,15 @@ export const List = ({ items, details, subtasks, hasTasks = false, showClear = t
         {items.map((item, index) => {
           const metadata = details?.get(item.id);
           const children = subtasks?.get(item.id);
-          return (
-          <li key={item.id} className={`task-row${item.checked ? " is-complete" : ""}`}>
+          const label = groupLabels?.get(item.id);
+          const prev = items[index - 1];
+          return <Fragment key={item.id}>
+          {label && (!prev || groupLabels?.get(prev.id) !== label) && <li className="smart-group"><h3>{label}</h3></li>}
+          <li className={`task-row${item.checked ? " is-complete" : ""}`}>
             <input id={`task-${item.id}`} aria-label={item.title} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
             <div className="task-summary">
               <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
+              {contexts?.get(item.id) && <p className="task-context">{contexts.get(item.id)}</p>}
               {metadata && <CardDetails details={metadata} completed={item.checked} today={today} />}
               {!!children?.length && <SubtaskPreview items={children} />}
             </div>
@@ -78,7 +87,7 @@ export const List = ({ items, details, subtasks, hasTasks = false, showClear = t
               <button type="button" aria-label={`Delete ${item.title}`} onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>
             </div>
           </li>
-          );
+          </Fragment>;
         })}
         <li className="task-list-footer">
           <p aria-live="polite">{remainingItems} {remainingItems === 1 ? "item" : "items"} left</p>

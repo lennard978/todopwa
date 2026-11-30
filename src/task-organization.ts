@@ -5,6 +5,7 @@ import type { Task } from "./types";
 export const sorts = {
   manual: "Manual order", title: "Title A–Z", reverseTitle: "Title Z–A", priority: "Priority",
   due: "Due date", newest: "Newest created", oldest: "Oldest created", updated: "Recently updated",
+  completed: "Completion time",
 } as const;
 export type Sort = keyof typeof sorts;
 export const legacySorts: Sort[] = ["manual", "title", "reverseTitle"];
@@ -52,6 +53,7 @@ const compareTasks: Record<Exclude<Sort, "manual">, (a: TaskResult, b: TaskResul
   newest: (a, b) => (b.record?.createdAt ?? "").localeCompare(a.record?.createdAt ?? ""),
   oldest: (a, b) => (a.record?.createdAt ?? "").localeCompare(b.record?.createdAt ?? ""),
   updated: (a, b) => (b.record?.updatedAt ?? "").localeCompare(a.record?.updatedAt ?? ""),
+  completed: (a, b) => (b.record?.completedAt ?? "").localeCompare(a.record?.completedAt ?? ""),
 };
 
 export function indexTasks(items: Task[], details: ReadonlyMap<string, TaskDetails> | undefined, records: IndexedTask[],

@@ -3,7 +3,7 @@ import { StorageConflictError, StorageError, StorageNotFoundError, toStorageErro
 import type { Subtask, Task, TaskList } from "../data/models";
 import type { TodoRepositories } from "../data/repositories";
 import type { TodoDatabase } from "../data/database";
-import { detailsError, emptyDetails, linkVersions, normalizeTagName, type TagSnapshot, type TaskDetails } from "../task-details";
+import { detailsError, emptyDetails, linkVersions, localCalendarDate, normalizeTagName, type TagSnapshot, type TaskDetails } from "../task-details";
 import { validateTaskTitle } from "../task-title";
 import { moveItem } from "../task-organization";
 import { inTaskScope, type Assignment, type TaskScope, type WorkspaceAction, type WorkspaceRecord, type Workspaces } from "../workspaces";
@@ -34,8 +34,8 @@ export class IndexedDbTaskAdapter {
     return this.repositories.tasks.list();
   }
 
-  create(title: string, assignment?: Assignment): Promise<Task> {
-    return this.createDetailed(title, emptyDetails, assignment);
+  create(title: string, assignment?: Assignment, dueDate?: string): Promise<Task> {
+    return this.createDetailed(title, dueDate ? { ...emptyDetails, dueDate } : emptyDetails, assignment);
   }
 
   async createDetailed(title: string, details: TaskDetails, assignment: Assignment = { listId: null, categoryId: null }): Promise<Task> {
@@ -264,7 +264,14 @@ export class IndexedDbTaskAdapter {
 
   async clear(tasks: Task[], scope?: TaskScope): Promise<void> {
     await this.database.transaction("rw", this.database.tables, async () => {
-      if (scope) assertOrder((await this.list()).filter((task) => inTaskScope(task, scope)), tasks);
+      if (scope) {
+        const archived = scope.kind === "smart" ? new Set((await this.repositories.projects.list())
+          .filter(({ archivedAt }) => !!archivedAt).map(({ id }) => id)) : undefined;
+        if (scope.kind === "smart" && scope.view.day !== localCalendarDate(new Date())) {
+          throw new StorageError("conflict", "The local day changed. Review the current list before clearing.");
+        }
+        assertOrder((await this.list()).filter((task) => inTaskScope(task, scope, archived)), tasks);
+      }
       for (const task of tasks) {
         await this.repositories.tasks.softDelete(task.id, task.revision);
       }

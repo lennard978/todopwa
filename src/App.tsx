@@ -8,6 +8,8 @@ import { TaskEditor, type EditResult } from "./components/TaskEditor";
 import type { SubtaskAction } from "./components/Subtasks";
 import { TaskViewControls } from "./components/TaskViewControls";
 import { WorkspacePanel } from "./components/Workspaces";
+import { Dashboard, GlobalSearch } from "./components/Dashboard";
+import { addDays, dashboardStats, dueDate, smartGroup, useLocalDay, type SmartScope } from "./smart-views";
 import { validateTaskTitle } from "./task-title";
 import { emptyDetails, linkVersions, localCalendarDate, tagsByTask, taskDetails, type TagSnapshot, type TaskDetails } from "./task-details";
 import { emptyFilters, hasFilters, indexTasks, legacySorts, moveItem, organizeTasks, readSort, searchTerms, SORT_KEY, type Sort } from "./task-organization";
@@ -31,6 +33,7 @@ type EditSnapshot = {
   details: TaskDetails | undefined;
   links: string | undefined;
   assignment: Assignment | undefined;
+  futureDue: boolean;
   revision: number | null;
   authority: string | null;
   generation: number;
@@ -78,12 +81,21 @@ const migrationInProgress = (phase: StorageModeState["phase"]): boolean =>
 const destinationIds = new Set<string>(destinations.map(([id]) => id));
 const readDestination = () => {
   const value = window.location.hash.replace(/^#\/?/, "");
+  const drill = /^(today)\/(overdue|due)$/.exec(value);
+  if (drill && (drill[2] === "overdue" || drill[2] === "due")) return { root: "today" as const, selection: null, segment: drill[2] };
+  if (value === "dashboard/active") return { root: "dashboard" as const, selection: null, segment: "active" as const };
+  if (value === "dashboard/all") return { root: "dashboard" as const, selection: null, segment: "all" as const };
+  const category = /^dashboard\/category\/([^/]+)$/.exec(value)?.[1];
+  if (category) {
+    try { return { root: "dashboard" as const, selection: null, category: decodeURIComponent(category) }; }
+    catch { return { root: "dashboard" as const, selection: null }; }
+  }
   const match = /^projects\/(project|list)\/([^/]+)$/.exec(value);
   if (match?.[1] && match[2]) {
     try { return { root: "projects" as const, selection: { kind: match[1], id: decodeURIComponent(match[2]) } }; }
     catch { return { root: "projects" as const, selection: null }; }
   }
-  return { root: destinationIds.has(value) ? value as Destination : "today" as const, selection: null };
+  return { root: destinationIds.has(value) ? value as Destination : "dashboard" as const, selection: null };
 };
 
 const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement => {
@@ -124,7 +136,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     return groups;
   }, [subtasks]);
   const [query, setQuery] = useState("");
-  const [filters, setFilters] = useState(emptyFilters);
+  const [filters, setFilters] = useState(() => ({ ...emptyFilters, category: readDestination().category ?? "" }));
   const [preferredSort, setPreferredSort] = useState(readSort);
   const [tagSnapshot, setTagSnapshot] = useState<TagSnapshot>({ tags: [], links: [] });
   const indexedDetails = useMemo(() => {
@@ -137,6 +149,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [authorityGeneration, setAuthorityGeneration] = useState(0);
   const [route, setDestination] = useState(readDestination);
   const destination = route.root;
+  const [searchOpen, setSearchOpen] = useState(false);
+  const today = useLocalDay();
   const [theme, setTheme] = useTheme();
   const mutationPending = useRef(false);
   const submissionPending = useRef(false);
@@ -267,7 +281,13 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   useEffect(() => { submissionPending.current = false; }, [text]);
 
   useEffect(() => {
-    const updateDestination = (): void => setDestination(readDestination());
+    const updateDestination = (): void => {
+      if (window.location.hash === "#main-content") return;
+      const next = readDestination();
+      setDestination(next);
+      setFilters({ ...emptyFilters, category: next.category ?? "" });
+      setQuery("");
+    };
     window.addEventListener("hashchange", updateDestination);
     return () => window.removeEventListener("hashchange", updateDestination);
   }, []);
@@ -383,7 +403,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       enterRecovery("IndexedDB code is unavailable. Editing remains disabled.");
       return;
     }
-    void runIndexedAction(() => defaultList ? runtime.adapter.create(title, { listId: defaultList.id, categoryId: null }) : runtime.adapter.create(title),
+    void runIndexedAction(() => destination === "today" ? runtime.adapter.create(title, undefined, localCalendarDate(new Date())) :
+      defaultList ? runtime.adapter.create(title, { listId: defaultList.id, categoryId: null }) : runtime.adapter.create(title),
       `Added ${title}`, "Task could not be added. Please try again.").then((saved) => {
       if (saved) setText((current) => current.trim() === title ? "" : current);
       submissionPending.current = false;
@@ -479,26 +500,67 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const list = selectionId && selectionKind === "list" ? workspaces.lists.find(({ id }) => id === selectionId) : undefined;
   const listProject = workspaces.projects.find(({ id }) => id === list?.projectId);
   const defaultList = list ?? (project ? workspaces.lists.find(({ projectId }) => projectId === project.id) : undefined);
+  const segment = route.segment;
+  const archived = useMemo(() => new Set(workspaces.projects.filter(({ archivedAt }) => !!archivedAt).map(({ id }) => id)), [workspaces.projects]);
+  const stats = useMemo(() => dashboardStats(indexedItems, today, archived), [indexedItems, today, archived]);
+  const smart = useMemo<SmartScope | undefined>(() => {
+    if (!rich || (destination !== "today" && destination !== "upcoming" && destination !== "completed")) return undefined;
+    return { kind: destination, day: today, ...(segment === "overdue" || segment === "due" ? { segment } : {}) };
+  }, [rich, destination, today, segment]);
   const scope = useMemo<TaskScope | undefined>(() => {
+    if (smart) return { kind: "smart", view: smart };
     if (destination === "inbox") return { kind: "inbox" };
     if (selectionId && (selectionKind === "list" || selectionKind === "project")) return { kind: selectionKind, id: selectionId };
     return undefined;
-  }, [destination, selectionKind, selectionId]);
-  const scopedItems = useMemo(() => indexedItems.filter((task) => inTaskScope(task, scope)), [indexedItems, scope]);
+  }, [destination, selectionKind, selectionId, smart]);
+  const scopedItems = useMemo(() => indexedItems.filter((task) => inTaskScope(task, scope, archived) &&
+    (segment !== "active" || (task.status === "active" && (!task.projectId || !archived.has(task.projectId))))),
+    [indexedItems, scope, archived, segment]);
   const indexedListItems = useMemo(() => scopedItems.map(({ id, status, title }) =>
     ({ id, checked: status === "completed", title })), [scopedItems]);
   const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || rich);
-  const visibleItems = rich ? indexedListItems : legacyItems;
+  const legacyVisible = useMemo(() => legacyItems.filter((task) => destination === "completed" ? task.checked :
+    segment !== "active" || !task.checked), [legacyItems, destination, segment]);
+  const visibleItems = rich ? indexedListItems : legacyVisible;
   const allowedFilters = useMemo(() => rich ? { ...filters, category: filters.category === "none" ||
     workspaces.categories.some(({ id }) => id === filters.category) ? filters.category : "" } :
     { ...emptyFilters, status: filters.status }, [rich, filters, workspaces.categories]);
-  const sort = rich || legacySorts.includes(preferredSort) ? preferredSort : "manual";
+  const supportedSort = rich ? (preferredSort === "completed" && destination !== "completed" ? "manual" : preferredSort) :
+    legacySorts.includes(preferredSort) ? preferredSort : "manual";
+  const sort = rich && supportedSort === "manual" ?
+    destination === "completed" ? "completed" : destination === "upcoming" ? "due" : "manual" : supportedSort;
   const filteredView = hasFilters(allowedFilters) || searchTerms(query).length > 0;
-  const canMove = !filteredView && sort === "manual" && scope?.kind !== "project";
+  const allTaskActions = !segment || segment === "all";
+  const dashboardPreview = destination === "dashboard" && !segment && !filteredView && visibleItems.length > 40;
+  const canMove = !dashboardPreview && !filteredView && sort === "manual" && scope?.kind !== "project" && !smart &&
+    allTaskActions && destination !== "completed";
   const taskIndex = useMemo(() => indexTasks(visibleItems, rich ? indexedDetails : undefined, scopedItems, subtasksByParent),
     [visibleItems, rich, indexedDetails, scopedItems, subtasksByParent]);
-  const today = localCalendarDate(new Date());
-  const results = useMemo(() => organizeTasks(taskIndex, query, allowedFilters, sort, today), [taskIndex, query, allowedFilters, sort, today]);
+  const grouped = useMemo(() => {
+    const groups = new Map<string, ReturnType<typeof smartGroup>>();
+    const dates = new Map<string, string>();
+    if (smart && smart.kind !== "completed") for (const task of scopedItems) {
+      groups.set(task.id, smartGroup(task, smart));
+      dates.set(task.id, dueDate(task));
+    }
+    return { groups, dates, labels: new Map(Array.from(groups, ([id, group]) => [id, group.label])) };
+  }, [smart, scopedItems]);
+  const results = useMemo(() => {
+    const items = organizeTasks(taskIndex, query, allowedFilters, sort, today);
+    if (grouped.groups.size) items.sort((a, b) => (grouped.groups.get(a.id)?.rank ?? 0) - (grouped.groups.get(b.id)?.rank ?? 0) ||
+      (destination === "upcoming" ? (grouped.dates.get(a.id) ?? "").localeCompare(grouped.dates.get(b.id) ?? "") : 0));
+    return items;
+  }, [taskIndex, query, allowedFilters, sort, today, grouped, destination]);
+  const searchIndex = useMemo(() => searchOpen ? indexTasks(rich ? indexedItems.map((task) =>
+    ({ id: task.id, title: task.title, checked: task.status === "completed" })) : legacyItems,
+  rich ? indexedDetails : undefined, indexedItems, subtasksByParent) : [], [searchOpen, rich, indexedItems, legacyItems, indexedDetails, subtasksByParent]);
+  const taskContexts = useMemo(() => {
+    if (!rich) return undefined;
+    const projects = new Map(workspaces.projects.map(({ id, name }) => [id, name]));
+    const lists = new Map(workspaces.lists.map(({ id, name }) => [id, name]));
+    return new Map(scopedItems.map((task) => [task.id, task.listId ?
+      [task.projectId ? projects.get(task.projectId) : undefined, lists.get(task.listId)].filter(Boolean).join(" / ") : "Inbox"]));
+  }, [rich, workspaces.projects, workspaces.lists, scopedItems]);
   const changeSort = (value: Sort) => {
     setPreferredSort(value);
     try { localStorage.setItem(SORT_KEY, value); } catch { /* The current view still works. */ }
@@ -528,9 +590,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         task: task ?? { id: "", title: text, checked: false },
         creating: task === null,
         revision: indexed ? indexedTask?.revision ?? 0 : null,
-        details: indexedTask ? indexedDetails.get(indexedTask.id) : indexed ? emptyDetails : undefined,
+        details: indexedTask ? indexedDetails.get(indexedTask.id) : indexed ?
+          { ...emptyDetails, dueDate: destination === "today" ? today : destination === "upcoming" ? addDays(today, 1) : "" } : undefined,
         links: indexedTask ? linkVersions(tagSnapshot.links, indexedTask.id) : undefined,
         assignment: indexed ? { listId: indexedTask ? indexedTask.listId ?? null : defaultList?.id ?? null, categoryId: indexedTask?.categoryId ?? null } : undefined,
+        futureDue: !task && destination === "upcoming",
         authority,
         generation: authorityGeneration,
       });
@@ -597,6 +661,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
         if (verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint || !editorHasAuthority()) return authorityError;
         if (editor.creating && details) {
+          if (editor.futureDue && details.dueDate <= localCalendarDate(new Date())) return { ok: false, message: "Choose a future due date for an upcoming task." };
           if (assignment?.listId || assignment?.categoryId) await runtime.adapter.createDetailed(title, details, assignment);
           else await runtime.adapter.createDetailed(title, details);
           setText((current) => current === editor.task.title ? "" : current);
@@ -713,20 +778,27 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   };
 
   const clearItems = (): void => {
-    if (mutationPending.current || !window.confirm(scope ? `Clear all tasks in ${project?.name ?? list?.name ?? "Inbox"}?` : "Clear all tasks? This cannot be undone.")) return;
+    const label = scope?.kind === "smart" ? "Today" : scope ? project?.name ?? list?.name ?? "Inbox" : null;
+    if (mutationPending.current || !window.confirm(label ? `Clear all tasks in ${label}?` : "Clear all tasks? This cannot be undone.")) return;
     if (mode.phase === "legacy") void mutateLegacy((items) => {
       if (JSON.stringify(items) !== JSON.stringify(legacyItems)) throw new Error("The task list changed in another tab. Review it before clearing.");
       return [];
     }, "Cleared all tasks");
     else if (runtime) void runIndexedAction(() => scope ? runtime.adapter.clear(scopedItems, scope) : runtime.adapter.clear(indexedItems),
-      "Cleared all tasks", "Tasks could not be cleared. Please try again.");
+      label ? `Cleared all tasks in ${label}` : "Cleared all tasks", "Tasks could not be cleared. Please try again.");
   };
 
   const updateReady = useSyncExternalStore(subscribeToUpdate, isUpdateReady);
-  const pageTitle = project?.name ?? list?.name ?? destinations.find(([id]) => id === destination)?.[1] ?? "Today";
-  const isTaskView = destination === "today" || destination === "inbox" || destination === "projects";
+  const pageTitle = segment === "overdue" ? "Overdue" : segment === "due" ? "Due today" : segment === "active" ? "Active tasks" :
+    segment === "all" ? "All tasks" : project?.name ?? list?.name ?? destinations.find(([id]) => id === destination)?.[1] ?? "Dashboard";
+  const isTaskView = destination !== "calendar" && destination !== "insights" && destination !== "settings";
   const hasSelectedTasks = destination !== "projects" || !!project || !!list;
   const workspaceEditable = !project?.archivedAt && !listProject?.archivedAt;
+  const dateViewUnavailable = !rich && (destination === "upcoming" || segment === "due" || segment === "overdue");
+  const allowQuickAdd = destination !== "completed" && destination !== "upcoming" && allTaskActions && (!project || !!defaultList);
+  const allowDetails = rich && destination !== "completed" && allTaskActions && (!project || !!defaultList);
+  const allowClear = !dashboardPreview && !filteredView && allTaskActions && destination !== "completed" && destination !== "upcoming";
+  const displayedTasks = dashboardPreview ? results.slice(0, 40) : results;
   const navigation = rich && <details className="workspace-nav"><summary>Project lists</summary>
     <ul>{workspaces.projects.filter(({ archivedAt }) => !archivedAt).map((item) => <li key={item.id}>
       <a href={workspaceHref("project", item.id)} aria-current={selectionId === item.id ? "page" : undefined}>{item.name}</a>
@@ -737,7 +809,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   </details>;
 
   return (
-    <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme} organization={navigation}>
+    <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme} organization={navigation}
+      onSearch={editable ? () => setSearchOpen(true) : undefined}>
       <Hero />
       <div aria-live="polite">
         {updateReady && <p className="notice">A Todo update is ready. Finish your work, then close all Todo tabs and app windows before reopening Todo.</p>}
@@ -757,6 +830,10 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
             <h2 id="today-heading">Make today count.</h2>
             <p>Keep the list short, make the next action clear, and enjoy the momentum.</p>
           </section>}
+          {destination === "dashboard" && !segment && editable &&
+            <Dashboard day={today} stats={stats} rich={rich} legacy={legacyItems} workspaces={workspaces} counts={counts} onEdit={openEditor} />}
+          {dateViewUnavailable && <p className="notice">Upgrade local storage to schedule tasks and see this due-date view.</p>}
+          {!rich && destination === "today" && !segment && <p>Today shows your saved tasks. The storage upgrade enables due-date groups.</p>}
           {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
           {unsavedTitle && mode.phase === "legacy" && <p className="notice">Unsaved task draft: <strong>{unsavedTitle}</strong></p>}
           {waiting || restoring || runtimeLoading ? (
@@ -792,21 +869,27 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
             : workspaceEditable || project ? <WorkspacePanel key={selectionId ?? "all"} data={workspaces} counts={counts}
               project={project} list={list} onAction={performWorkspace} />
             : <p>This list belongs to an archived project. {listProject && <a href={workspaceHref("project", listProject.id)}>Open project</a>}</p>)}
-          {editable && hasSelectedTasks && workspaceEditable && (
+          {editable && hasSelectedTasks && workspaceEditable && !dateViewUnavailable && (
             <>
               {project && <p>{defaultList ? `Quick-add sends tasks to ${defaultList.name}.` : "Create a list to start adding tasks to this project."}</p>}
-              {(!project || defaultList) && <form aria-label="Add task form" className="quick-add" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
+              {allowQuickAdd && rich && destination === "today" && <p>Quick-add sets today’s due date.</p>}
+              {allowQuickAdd && <form aria-label="Add task form" className="quick-add" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
                 <label htmlFor="new-task" className="sr-only">Add a task</label>
                 <span aria-hidden="true">＋</span>
                 <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
                 <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
               </form>}
-              {rich && (!project || defaultList) && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
+              {allowDetails && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
               <TaskViewControls query={query} onQuery={setQuery} filters={allowedFilters} onFilters={setFilters}
-                sort={sort} onSort={changeSort} rich={rich} tags={tagSnapshot.tags} categories={workspaces.categories} count={results.length} />
-              <List items={results} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
+                sort={sort} onSort={changeSort} rich={rich} tags={tagSnapshot.tags} categories={workspaces.categories}
+                view={destination === "completed" || destination === "upcoming" ? destination : undefined} count={displayedTasks.length} />
+              {dashboardPreview && <a className="secondary-button" href="#/dashboard/all">View all {results.length} tasks</a>}
+              <List items={displayedTasks} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
                 details={rich ? indexedDetails : undefined} subtasks={rich ? subtasksByParent : undefined}
-                hasTasks={visibleItems.length > 0} moveTask={canMove ? moveTask : undefined} showClear={!filteredView} />
+                groupLabels={grouped.labels} contexts={taskContexts} day={today}
+                emptyMessage={destination === "completed" ? "Completed tasks will appear here. Reopen them whenever you need to." :
+                  destination === "upcoming" ? "Add a task with a future due date to plan ahead." : undefined}
+                hasTasks={visibleItems.length > 0} moveTask={canMove ? moveTask : undefined} showClear={allowClear} />
             </>
           )}
           {!editable && (waiting || !navigator.locks) && mode.phase === "legacy" && legacyItems.length > 0 && (
@@ -819,6 +902,20 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable} assignment={editor.assignment} workspaces={workspaces}
         subtaskItems={editor.revision !== null && !editor.creating ? subtasksByParent.get(editor.task.id) ?? [] : undefined}
         onSubtask={performSubtask} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
+      {searchOpen && <GlobalSearch index={searchIndex} workspaces={rich ? workspaces : emptyWorkspaces} onClose={() => setSearchOpen(false)}
+        onCategory={(id) => {
+          setSearchOpen(false);
+          location.hash = `#/dashboard/category/${encodeURIComponent(id)}`;
+          setFilters({ ...emptyFilters, category: id });
+          setQuery("");
+        }}
+        onTask={({ item, record }) => {
+          setSearchOpen(false);
+          const listId = record?.listId;
+          location.hash = listId && (!record?.projectId || !archived.has(record.projectId))
+            ? workspaceHref("list", listId) : record && !listId ? "#/inbox" : "#/dashboard";
+          openEditor(item);
+        }} />}
     </AppShell>
   );
 };

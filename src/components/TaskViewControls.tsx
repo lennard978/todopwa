@@ -12,10 +12,11 @@ interface Props {
   rich: boolean;
   tags: Tag[];
   categories: Category[];
+  view?: "completed" | "upcoming" | undefined;
   count: number;
 }
 
-export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onSort, rich, tags, categories, count }: Props) {
+export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onSort, rich, tags, categories, view, count }: Props) {
   const searchInput = useRef<HTMLInputElement>(null);
   const filterSummary = useRef<HTMLElement>(null);
   function select(key: keyof typeof filterOptions, label: string) {
@@ -28,7 +29,8 @@ export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onS
       <label>Search tasks<input type="search" ref={searchInput} value={query} onChange={(event) => onQuery(event.target.value)} /></label>
       {query && <button type="button" className="secondary-button" onClick={() => { onQuery(""); searchInput.current?.focus(); }}>Clear search</button>}
       <label>Sort tasks<select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
-        {(rich ? sortOptions : legacySorts).map((value) => <option key={value} value={value}>{sorts[value]}</option>)}
+        {(rich ? sortOptions.filter((value) => (value !== "completed" || view === "completed") &&
+          (value !== "manual" || !view)) : legacySorts).map((value) => <option key={value} value={value}>{sorts[value]}</option>)}
       </select></label>
     </div>
     <details>

@@ -113,11 +113,11 @@ test.each([true, false])("IndexedDB clear reports its settled result only (succe
   fireEvent.click(button);
   expect(confirm).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-  expect(screen.queryByText("Cleared all tasks")).not.toBeInTheDocument();
+  expect(screen.queryByText("Cleared all tasks in Today")).not.toBeInTheDocument();
   await act(async () => settle());
-  if (success) expect(screen.getAllByText("Cleared all tasks")).toHaveLength(1);
+  if (success) expect(screen.getAllByText("Cleared all tasks in Today")).toHaveLength(1);
   else {
-    expect(screen.queryByText("Cleared all tasks")).not.toBeInTheDocument();
+    expect(screen.queryByText("Cleared all tasks in Today")).not.toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Tasks could not be cleared");
     expect(screen.getByText("1 item left")).toBeInTheDocument();
   }
