@@ -7,6 +7,7 @@ import { List } from "./components/List";
 import { TaskEditor, type EditResult } from "./components/TaskEditor";
 import type { SubtaskAction } from "./components/Subtasks";
 import { TaskViewControls } from "./components/TaskViewControls";
+import { WorkspacePanel } from "./components/Workspaces";
 import { validateTaskTitle } from "./task-title";
 import { emptyDetails, linkVersions, localCalendarDate, tagsByTask, taskDetails, type TagSnapshot, type TaskDetails } from "./task-details";
 import { emptyFilters, hasFilters, indexTasks, legacySorts, moveItem, organizeTasks, readSort, searchTerms, SORT_KEY, type Sort } from "./task-organization";
@@ -21,6 +22,7 @@ import type { ProductionStorageRuntime } from "./production-storage";
 import { isUpdateReady, setUpdateBlocked, subscribeToUpdate } from "./serviceWorkerUpdateGuard";
 import { isTaskArray, type Task } from "./types";
 import { useTheme } from "./theme";
+import { emptyWorkspaces, inTaskScope, projectCounts, workspaceHref, type Assignment, type TaskScope, type WorkspaceAction, type Workspaces } from "./workspaces";
 
 const STORAGE_KEY = "items";
 type EditSnapshot = {
@@ -28,6 +30,7 @@ type EditSnapshot = {
   creating: boolean;
   details: TaskDetails | undefined;
   links: string | undefined;
+  assignment: Assignment | undefined;
   revision: number | null;
   authority: string | null;
   generation: number;
@@ -73,9 +76,14 @@ const migrationInProgress = (phase: StorageModeState["phase"]): boolean =>
   phase === "migration-preview" || phase === "migration-confirmation" ||
   phase === "migration-execution" || phase === "migration-verification";
 const destinationIds = new Set<string>(destinations.map(([id]) => id));
-const readDestination = (): Destination => {
+const readDestination = () => {
   const value = window.location.hash.replace(/^#\/?/, "");
-  return destinationIds.has(value) ? value as Destination : "today";
+  const match = /^projects\/(project|list)\/([^/]+)$/.exec(value);
+  if (match?.[1] && match[2]) {
+    try { return { root: "projects" as const, selection: { kind: match[1], id: decodeURIComponent(match[2]) } }; }
+    catch { return { root: "projects" as const, selection: null }; }
+  }
+  return { root: destinationIds.has(value) ? value as Destination : "today" as const, selection: null };
 };
 
 const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement => {
@@ -102,6 +110,9 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [storedState] = useState(loadStoredItems);
   const [legacyItems, setLegacyItems] = useState(() => storedState.items);
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
+  const [observedWorkspaces, setWorkspaces] = useState<Workspaces | null>(null);
+  const workspaces = observedWorkspaces ?? emptyWorkspaces;
+  const counts = useMemo(() => projectCounts(indexedItems), [indexedItems]);
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
   const subtasksByParent = useMemo(() => {
     const groups = new Map<string, Subtask[]>();
@@ -124,7 +135,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [announcement, setAnnouncement] = useState("");
   const [editor, setEditor] = useState<EditSnapshot | null>(null);
   const [authorityGeneration, setAuthorityGeneration] = useState(0);
-  const [destination, setDestination] = useState<Destination>(readDestination);
+  const [route, setDestination] = useState(readDestination);
+  const destination = route.root;
   const [theme, setTheme] = useTheme();
   const mutationPending = useRef(false);
   const submissionPending = useRef(false);
@@ -249,7 +261,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
     return runtime.adapter.observe(setIndexedItems, (error) => {
       setStorageWarning(`IndexedDB update failed: ${error.message}`);
-    }, setTagSnapshot, setSubtasks);
+    }, setTagSnapshot, setSubtasks, setWorkspaces);
   }, [mode.phase, restoring, runtime]);
 
   useEffect(() => { submissionPending.current = false; }, [text]);
@@ -371,7 +383,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       enterRecovery("IndexedDB code is unavailable. Editing remains disabled.");
       return;
     }
-    void runIndexedAction(() => runtime.adapter.create(title), `Added ${title}`, "Task could not be added. Please try again.").then((saved) => {
+    void runIndexedAction(() => defaultList ? runtime.adapter.create(title, { listId: defaultList.id, categoryId: null }) : runtime.adapter.create(title),
+      `Added ${title}`, "Task could not be added. Please try again.").then((saved) => {
       if (saved) setText((current) => current.trim() === title ? "" : current);
       submissionPending.current = false;
     });
@@ -459,17 +472,31 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     setRecovery(null);
     dispatch({ type: "recover-to-legacy" });
   };
-  const indexedListItems = useMemo(() => indexedItems.map(({ id, status, title }) =>
-    ({ id, checked: status === "completed", title })), [indexedItems]);
-  const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || mode.phase === "indexeddb-active");
   const rich = mode.phase === "indexeddb-active";
+  const selectionId = route.selection?.id;
+  const selectionKind = route.selection?.kind;
+  const project = selectionId && selectionKind === "project" ? workspaces.projects.find(({ id }) => id === selectionId) : undefined;
+  const list = selectionId && selectionKind === "list" ? workspaces.lists.find(({ id }) => id === selectionId) : undefined;
+  const listProject = workspaces.projects.find(({ id }) => id === list?.projectId);
+  const defaultList = list ?? (project ? workspaces.lists.find(({ projectId }) => projectId === project.id) : undefined);
+  const scope = useMemo<TaskScope | undefined>(() => {
+    if (destination === "inbox") return { kind: "inbox" };
+    if (selectionId && (selectionKind === "list" || selectionKind === "project")) return { kind: selectionKind, id: selectionId };
+    return undefined;
+  }, [destination, selectionKind, selectionId]);
+  const scopedItems = useMemo(() => indexedItems.filter((task) => inTaskScope(task, scope)), [indexedItems, scope]);
+  const indexedListItems = useMemo(() => scopedItems.map(({ id, status, title }) =>
+    ({ id, checked: status === "completed", title })), [scopedItems]);
+  const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || rich);
   const visibleItems = rich ? indexedListItems : legacyItems;
-  const allowedFilters = useMemo(() => rich ? filters : { ...emptyFilters, status: filters.status }, [rich, filters]);
+  const allowedFilters = useMemo(() => rich ? { ...filters, category: filters.category === "none" ||
+    workspaces.categories.some(({ id }) => id === filters.category) ? filters.category : "" } :
+    { ...emptyFilters, status: filters.status }, [rich, filters, workspaces.categories]);
   const sort = rich || legacySorts.includes(preferredSort) ? preferredSort : "manual";
   const filteredView = hasFilters(allowedFilters) || searchTerms(query).length > 0;
-  const canMove = !filteredView && sort === "manual";
-  const taskIndex = useMemo(() => indexTasks(visibleItems, rich ? indexedDetails : undefined, indexedItems, subtasksByParent),
-    [visibleItems, rich, indexedDetails, indexedItems, subtasksByParent]);
+  const canMove = !filteredView && sort === "manual" && scope?.kind !== "project";
+  const taskIndex = useMemo(() => indexTasks(visibleItems, rich ? indexedDetails : undefined, scopedItems, subtasksByParent),
+    [visibleItems, rich, indexedDetails, scopedItems, subtasksByParent]);
   const today = localCalendarDate(new Date());
   const results = useMemo(() => organizeTasks(taskIndex, query, allowedFilters, sort, today), [taskIndex, query, allowedFilters, sort, today]);
   const changeSort = (value: Sort) => {
@@ -503,6 +530,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         revision: indexed ? indexedTask?.revision ?? 0 : null,
         details: indexedTask ? indexedDetails.get(indexedTask.id) : indexed ? emptyDetails : undefined,
         links: indexedTask ? linkVersions(tagSnapshot.links, indexedTask.id) : undefined,
+        assignment: indexed ? { listId: indexedTask ? indexedTask.listId ?? null : defaultList?.id ?? null, categoryId: indexedTask?.categoryId ?? null } : undefined,
         authority,
         generation: authorityGeneration,
       });
@@ -533,15 +561,19 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
       const current = await runtime?.adapter.readDetails(editor.task.id);
       if (!current) return missingTask;
       const { task, snapshot } = current;
+      const assignment = { listId: task.listId, categoryId: task.categoryId };
       setEditor({ ...editor, task: { id: task.id, title: task.title, checked: task.status === "completed" }, revision: task.revision,
+        assignment,
         details: taskDetails(task, tagsByTask(snapshot).get(task.id) ?? []), links: linkVersions(snapshot.links, task.id) });
+      return { ok: true, assignment };
     }
     return { ok: true };
   };
 
-  const saveEditLocked = async (title: string, details?: TaskDetails): Promise<EditResult> => {
+  const saveEditLocked = async (title: string, details?: TaskDetails, assignment?: Assignment): Promise<EditResult> => {
     if (!editor || !editorHasAuthority()) return authorityError;
-    const detailsChanged = JSON.stringify(details) !== JSON.stringify(editor.details);
+    const assignmentChanged = JSON.stringify(assignment) !== JSON.stringify(editor.assignment);
+    const detailsChanged = assignmentChanged || JSON.stringify(details) !== JSON.stringify(editor.details);
     if (!editor.creating && title === editor.task.title && !detailsChanged) return { ok: true };
     const success = `${editor.creating ? "Added" : "Updated"} ${title}`;
     setAnnouncement("");
@@ -565,10 +597,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
         if (verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint || !editorHasAuthority()) return authorityError;
         if (editor.creating && details) {
-          await runtime.adapter.createDetailed(title, details);
+          if (assignment?.listId || assignment?.categoryId) await runtime.adapter.createDetailed(title, details, assignment);
+          else await runtime.adapter.createDetailed(title, details);
           setText((current) => current === editor.task.title ? "" : current);
         } else if (detailsChanged && details && editor.links !== undefined) {
-          await runtime.adapter.saveDetails(editor.task.id, editor.revision, editor.links, title, details);
+          await runtime.adapter.saveDetails(editor.task.id, editor.revision, editor.links, title, details, assignmentChanged ? assignment : undefined);
         } else {
           await runtime.adapter.rename(editor.task.id, editor.revision, title);
         }
@@ -584,8 +617,29 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     }
     return { ok: true };
   };
-  const saveEdit = (title: string, details?: TaskDetails): Promise<EditResult> =>
-    coordinated(() => saveEditLocked(title, details)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
+  const saveEdit = (title: string, details?: TaskDetails, assignment?: Assignment): Promise<EditResult> =>
+    coordinated(() => saveEditLocked(title, details, assignment)).catch((error: unknown) => ({ ok: false, message: errorMessage(error) }));
+
+  const performWorkspace = async (action: WorkspaceAction): Promise<string | null> => {
+    if (!runtime || mutationPending.current) return "Task storage is busy. Try again.";
+    mutationPending.current = true;
+    setAnnouncement("");
+    try {
+      await coordinated(async () => {
+        const verified = await restoreStorageMode(stateStorage, runtime.verifyActivation);
+        if (verified.phase !== "indexeddb-active" || verified.fingerprint !== mode.fingerprint) {
+          throw new Error("Storage mode changed. Reopen this view.");
+        }
+        await runtime.adapter.workspace(action);
+      });
+      setAnnouncement(action.type === "archive" ? (action.project.archivedAt ? "Project restored." : "Project archived.") :
+        action.type === "delete" ? `${action.record.name} deleted.` : action.type === "move" ? "Workspace order saved." : `${action.fields.name} saved.`);
+      if (action.type === "delete" && action.record.id === selectionId) window.location.hash = "#/projects";
+      return null;
+    } catch (error) {
+      return isStorageConflict(error) ? "This workspace changed in another tab. Reopen the editor to review the latest version." : errorMessage(error);
+    } finally { mutationPending.current = false; }
+  };
 
   const performSubtask = async (action: SubtaskAction): Promise<string | null> => {
     if (!editor || !runtime || mutationPending.current) return "Task storage is busy. Try again.";
@@ -621,7 +675,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     if (!canMove || !item || !visibleItems[index + direction]) return;
     const success = `Moved ${item.title} ${direction < 0 ? "up" : "down"}.`;
     if (rich && runtime) {
-      void runIndexedAction(() => runtime.adapter.moveTask(indexedItems, index, direction), success, "Task order could not be saved. Try again.");
+      void runIndexedAction(() => runtime.adapter.moveTask(scopedItems, index, direction, scope), success, "Task order could not be saved. Try again.");
     } else if (!rich) {
       void mutateLegacy((current) => {
         if (JSON.stringify(current) !== JSON.stringify(legacyItems)) throw new Error("Task order changed in another tab. Try again.");
@@ -659,20 +713,31 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   };
 
   const clearItems = (): void => {
-    if (mutationPending.current || !window.confirm("Clear all tasks? This cannot be undone.")) return;
+    if (mutationPending.current || !window.confirm(scope ? `Clear all tasks in ${project?.name ?? list?.name ?? "Inbox"}?` : "Clear all tasks? This cannot be undone.")) return;
     if (mode.phase === "legacy") void mutateLegacy((items) => {
       if (JSON.stringify(items) !== JSON.stringify(legacyItems)) throw new Error("The task list changed in another tab. Review it before clearing.");
       return [];
     }, "Cleared all tasks");
-    else if (runtime) void runIndexedAction(() => runtime.adapter.clear(indexedItems), "Cleared all tasks", "Tasks could not be cleared. Please try again.");
+    else if (runtime) void runIndexedAction(() => scope ? runtime.adapter.clear(scopedItems, scope) : runtime.adapter.clear(indexedItems),
+      "Cleared all tasks", "Tasks could not be cleared. Please try again.");
   };
 
   const updateReady = useSyncExternalStore(subscribeToUpdate, isUpdateReady);
-  const pageTitle = destinations.find(([id]) => id === destination)?.[1] ?? "Today";
-  const isTaskView = destination === "today";
+  const pageTitle = project?.name ?? list?.name ?? destinations.find(([id]) => id === destination)?.[1] ?? "Today";
+  const isTaskView = destination === "today" || destination === "inbox" || destination === "projects";
+  const hasSelectedTasks = destination !== "projects" || !!project || !!list;
+  const workspaceEditable = !project?.archivedAt && !listProject?.archivedAt;
+  const navigation = rich && <details className="workspace-nav"><summary>Project lists</summary>
+    <ul>{workspaces.projects.filter(({ archivedAt }) => !archivedAt).map((item) => <li key={item.id}>
+      <a href={workspaceHref("project", item.id)} aria-current={selectionId === item.id ? "page" : undefined}>{item.name}</a>
+      <ul>{workspaces.lists.filter(({ projectId }) => projectId === item.id).map((entry) => <li key={entry.id}>
+        <a href={workspaceHref("list", entry.id)} aria-current={selectionId === entry.id ? "page" : undefined}>{entry.name}</a>
+      </li>)}</ul>
+    </li>)}</ul>
+  </details>;
 
   return (
-    <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme}>
+    <AppShell active={destination} title={pageTitle} theme={theme} onThemeChange={setTheme} organization={navigation}>
       <Hero />
       <div aria-live="polite">
         {updateReady && <p className="notice">A Todo update is ready. Finish your work, then close all Todo tabs and app windows before reopening Todo.</p>}
@@ -687,11 +752,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         </section>
       ) : (
         <div className="today-view">
-          <section className="welcome-block" aria-labelledby="today-heading">
+          {destination === "today" && <section className="welcome-block" aria-labelledby="today-heading">
             <p className="eyebrow">Your local workspace</p>
             <h2 id="today-heading">Make today count.</h2>
             <p>Keep the list short, make the next action clear, and enjoy the momentum.</p>
-          </section>
+          </section>}
           {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
           {unsavedTitle && mode.phase === "legacy" && <p className="notice">Unsaved task draft: <strong>{unsavedTitle}</strong></p>}
           {waiting || restoring || runtimeLoading ? (
@@ -701,7 +766,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           ) : mode.phase === "legacy" ? (
             <aside className="storage-card" aria-labelledby="storage-upgrade-title">
               <div><p className="eyebrow">Optional upgrade</p><h2 id="storage-upgrade-title">Stronger offline storage</h2></div>
-              <p>Subtasks, advanced filters, and rich task details require this optional storage upgrade. Nothing is imported or activated automatically.</p>
+              <p>Projects, lists, categories, and rich task details require this optional storage upgrade. Nothing is imported or activated automatically.</p>
               <button type="button" className="secondary-button" onClick={() => void inspectAndPreview()}>Preview storage upgrade</button>
             </aside>
           ) : mode.phase === "recovery-required" ? (
@@ -722,17 +787,23 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
               </Suspense>
             </DynamicImportBoundary>
           )}
-          {editable && (
+          {destination === "projects" && rich && editable && (route.selection && !project && !list
+            ? <p role="status">{observedWorkspaces ? <>This workspace is unavailable. <a href="#/projects">Back to Projects</a></> : "Loading workspaces…"}</p>
+            : workspaceEditable || project ? <WorkspacePanel key={selectionId ?? "all"} data={workspaces} counts={counts}
+              project={project} list={list} onAction={performWorkspace} />
+            : <p>This list belongs to an archived project. {listProject && <a href={workspaceHref("project", listProject.id)}>Open project</a>}</p>)}
+          {editable && hasSelectedTasks && workspaceEditable && (
             <>
-              <form aria-label="Add task form" className="quick-add" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
+              {project && <p>{defaultList ? `Quick-add sends tasks to ${defaultList.name}.` : "Create a list to start adding tasks to this project."}</p>}
+              {(!project || defaultList) && <form aria-label="Add task form" className="quick-add" onSubmit={mode.phase === "legacy" ? submitLegacyTask : submitIndexedTask}>
                 <label htmlFor="new-task" className="sr-only">Add a task</label>
                 <span aria-hidden="true">＋</span>
                 <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
                 <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
-              </form>
-              {mode.phase === "indexeddb-active" && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
+              </form>}
+              {rich && (!project || defaultList) && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
               <TaskViewControls query={query} onQuery={setQuery} filters={allowedFilters} onFilters={setFilters}
-                sort={sort} onSort={changeSort} rich={rich} tags={tagSnapshot.tags} count={results.length} />
+                sort={sort} onSort={changeSort} rich={rich} tags={tagSnapshot.tags} categories={workspaces.categories} count={results.length} />
               <List items={results} editItem={openEditor} deleteItem={deleteItem} checkedItem={checkedItem} clearItems={clearItems}
                 details={rich ? indexedDetails : undefined} subtasks={rich ? subtasksByParent : undefined}
                 hasTasks={visibleItems.length > 0} moveTask={canMove ? moveTask : undefined} showClear={!filteredView} />
@@ -745,7 +816,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         </div>
       )}
       {editor && <TaskEditor title={editor.task.title} completed={editor.task.checked} creating={editor.creating}
-        details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable}
+        details={editor.details} availableTags={tagSnapshot.tags} unavailable={editorUnavailable} assignment={editor.assignment} workspaces={workspaces}
         subtaskItems={editor.revision !== null && !editor.creating ? subtasksByParent.get(editor.task.id) ?? [] : undefined}
         onSubtask={performSubtask} onSave={saveEdit} onReview={reviewEdit} onClose={() => setEditor(null)} />}
     </AppShell>

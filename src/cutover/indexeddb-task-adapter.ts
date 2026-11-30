@@ -1,11 +1,12 @@
 import { liveQuery, type Subscription } from "dexie";
 import { StorageConflictError, StorageError, StorageNotFoundError, toStorageError } from "../data/errors";
-import type { Subtask, Task } from "../data/models";
+import type { Subtask, Task, TaskList } from "../data/models";
 import type { TodoRepositories } from "../data/repositories";
 import type { TodoDatabase } from "../data/database";
 import { detailsError, emptyDetails, linkVersions, normalizeTagName, type TagSnapshot, type TaskDetails } from "../task-details";
 import { validateTaskTitle } from "../task-title";
 import { moveItem } from "../task-organization";
+import { inTaskScope, type Assignment, type TaskScope, type WorkspaceAction, type WorkspaceRecord, type Workspaces } from "../workspaces";
 
 function assertOrder(current: Array<Task | Subtask>, expected: Array<Task | Subtask>): void {
   if (current.length !== expected.length || current.some((item, index) =>
@@ -33,45 +34,163 @@ export class IndexedDbTaskAdapter {
     return this.repositories.tasks.list();
   }
 
-  create(title: string): Promise<Task> {
-    return this.createDetailed(title, emptyDetails);
+  create(title: string, assignment?: Assignment): Promise<Task> {
+    return this.createDetailed(title, emptyDetails, assignment);
   }
 
-  async createDetailed(title: string, details: TaskDetails): Promise<Task> {
+  async createDetailed(title: string, details: TaskDetails, assignment: Assignment = { listId: null, categoryId: null }): Promise<Task> {
     const trimmed = title.trim();
     if (!trimmed) {
       throw new StorageError("validation-failed", "A task title is required.");
     }
     return this.atomicDetails(details, async () => {
-      let existing = await this.list();
-      if ((existing[0]?.order ?? 1000) <= 0) {
-        existing = await this.reorder(existing);
-      }
+      const projectId = await this.destinationProject(assignment.listId);
       const task = await this.repositories.tasks.create({
         ...this.detailFields(trimmed, details),
         status: "active",
-        projectId: null,
-        listId: null,
-        categoryId: null,
+        projectId,
+        ...assignment,
         completedAt: null,
-        order: (existing[0]?.order ?? 1000) / 2,
+        order: await this.frontOrder(assignment.listId),
       });
       await this.syncTags(task.id, details);
       return task;
     });
   }
 
-  async saveDetails(id: string, revision: number, expectedLinks: string, title: string, details: TaskDetails): Promise<Task> {
+  async saveDetails(id: string, revision: number, expectedLinks: string, title: string, details: TaskDetails, assignment?: Assignment): Promise<Task> {
     return this.atomicDetails(details, async () => {
       const current = await this.repositories.tasks.get(id);
       if (!current || current.deletedAt !== null) throw new StorageNotFoundError(id);
       if (current.revision !== revision) throw new StorageConflictError(id, revision, current.revision);
       const links = await this.database.taskTags.where("taskId").equals(id).toArray();
       if (linkVersions(links, id) !== expectedLinks) throw new StorageError("conflict", "Task tags changed in another tab.");
-      const task = await this.repositories.tasks.update(id, revision, this.detailFields(title.trim(), details, current.dueAt));
+      const changes = this.detailFields(title.trim(), details, current.dueAt);
+      const moving = assignment && assignment.listId !== current.listId;
+      const task = await this.repositories.tasks.update(id, revision, {
+        ...changes, ...(assignment ? { categoryId: assignment.categoryId } : {}),
+        ...(moving ? { listId: assignment.listId, projectId: await this.destinationProject(assignment.listId),
+          order: await this.frontOrder(assignment.listId) } : {}),
+      });
       await this.syncTags(id, details);
       return task;
     });
+  }
+
+  private async destinationProject(listId: string | null): Promise<string | null> {
+    if (listId === null) return null;
+    const list = await this.repositories.lists.get(listId);
+    if (!list || list.deletedAt !== null) throw new StorageError("validation-failed", "That list is no longer available.");
+    await this.checkProject(list.projectId);
+    return list.projectId;
+  }
+
+  private async checkProject(id: string | null): Promise<void> {
+    if (id === null) return;
+    const project = await this.repositories.projects.get(id);
+    if (!project || project.deletedAt !== null || project.archivedAt !== null) {
+      throw new StorageError("validation-failed", "That project is unavailable or archived.");
+    }
+  }
+
+  private async frontOrder(listId: string | null): Promise<number> {
+    let existing = (await this.list()).filter((task) => task.listId === listId);
+    if ((existing[0]?.order ?? 1000) <= 0) existing = await this.reorder(existing);
+    return (existing[0]?.order ?? 1000) / 2;
+  }
+
+  async workspace(action: WorkspaceAction): Promise<void> {
+    try {
+      await this.database.transaction("rw", this.database.tables, async () => {
+        const repos = this.repositories;
+        if (action.type === "archive") {
+          const current = await repos.projects.get(action.project.id);
+          if (!current || current.deletedAt !== null) throw new StorageNotFoundError(action.project.id);
+          await repos.projects.update(current.id, action.project.revision, { archivedAt: current.archivedAt ? null : this.now() });
+          return;
+        }
+        if (action.type === "move") { await this.moveContainer(action); return; }
+        if (action.type === "delete") { await this.removeContainer(action.kind, action.record); return; }
+        const { kind, record, fields } = action;
+        const basic = { name: fields.name.trim(), color: fields.color || null };
+        if (record) {
+          const current = await (kind === "project" ? repos.projects : kind === "list" ? repos.lists : repos.categories).get(record.id);
+          if (!current || current.deletedAt !== null) throw new StorageNotFoundError(record.id);
+          if (kind === "project") await repos.projects.update(record.id, record.revision, { ...basic, description: fields.description || null });
+          else if (kind === "category") await repos.categories.update(record.id, record.revision, basic);
+          else {
+            const changed = (current as TaskList).projectId !== fields.projectId;
+            await this.checkProject(fields.projectId);
+            await repos.lists.updateWithTasks(record.id, record.revision, { ...basic, projectId: fields.projectId,
+              ...(changed ? { order: await this.nextListOrder(fields.projectId) } : {}) });
+          }
+        } else if (kind === "project") {
+          await repos.projects.create({ ...basic, description: fields.description || null, archivedAt: null,
+            order: ((await repos.projects.list()).at(-1)?.order ?? 0) + 1000 });
+        } else if (kind === "category") {
+          await repos.categories.create({ ...basic, order: ((await repos.categories.list()).at(-1)?.order ?? 0) + 1000 });
+        } else {
+          await this.checkProject(fields.projectId);
+          await repos.lists.create({ ...basic, projectId: fields.projectId, order: await this.nextListOrder(fields.projectId) });
+        }
+      });
+    } catch (error) { throw toStorageError(error); }
+  }
+
+  private async nextListOrder(projectId: string | null): Promise<number> {
+    return ((await this.repositories.lists.list()).filter((list) => list.projectId === projectId).at(-1)?.order ?? 0) + 1000;
+  }
+
+  private async removeContainer(kind: "project" | "list" | "category", record: WorkspaceRecord): Promise<void> {
+    const { projects, lists, categories, tasks } = this.repositories;
+    if (kind === "category") { await categories.softDelete(record.id, record.revision); return; }
+    const current = await (kind === "list" ? lists : projects).get(record.id);
+    if (!current || current.deletedAt !== null) throw new StorageNotFoundError(record.id);
+    if (current.revision !== record.revision) throw new StorageConflictError(record.id, record.revision, current.revision);
+    if (kind === "project") {
+      const children = (await lists.list()).filter((list) => list.projectId === record.id);
+      let nextOrder = await this.nextListOrder(null);
+      for (const list of children) {
+        await lists.updateWithTasks(list.id, list.revision, { projectId: null, order: nextOrder });
+        nextOrder += 1000;
+      }
+      for (const task of await this.database.tasks.where("projectId").equals(record.id).toArray()) {
+        await tasks.update(task.id, task.revision, { projectId: null, listId: null });
+      }
+      await projects.softDelete(record.id, record.revision);
+    } else {
+      let order = ((await this.list()).filter((task) => task.listId === null).at(-1)?.order ?? 0) + 1000;
+      const members = (await this.database.tasks.where("listId").equals(record.id).toArray())
+        .sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      for (const task of members) {
+        await tasks.update(task.id, task.revision, { projectId: null, listId: null, order });
+        order += 1000;
+      }
+      await lists.softDelete(record.id, record.revision);
+    }
+  }
+
+  private async moveContainer(action: Extract<WorkspaceAction, { type: "move" }>): Promise<void> {
+    const repo = action.kind === "project" ? this.repositories.projects : this.repositories.lists;
+    const reference = action.siblings[0];
+    if (action.kind === "list") await this.checkProject((reference as TaskList | undefined)?.projectId ?? null);
+    const current = (await repo.list()).filter((value) => "archivedAt" in value
+      ? value.archivedAt === null : value.projectId === (reference as TaskList | undefined)?.projectId);
+    if (current.length !== action.siblings.length ||
+      current.some((item, i) => item.id !== action.siblings[i]?.id || item.revision !== action.siblings[i]?.revision)) {
+      throw new StorageError("conflict", "Workspace order changed in another tab.");
+    }
+    for (const [index, item] of moveItem(current, action.index, action.direction).entries()) {
+      const order = (index + 1) * 1000;
+      if (order !== item.order) await repo.update(item.id, item.revision, { order });
+    }
+  }
+
+  private async workspaceSnapshot(): Promise<Workspaces> {
+    const [projects, lists, categories] = await Promise.all([
+      this.repositories.projects.list(), this.repositories.lists.list(), this.repositories.categories.list(),
+    ]);
+    return { projects, lists, categories };
   }
 
   private detailFields(title: string, details: TaskDetails, previousDue: string | null = null) {
@@ -143,8 +262,9 @@ export class IndexedDbTaskAdapter {
     return this.repositories.tasks.softDelete(task.id, task.revision);
   }
 
-  async clear(tasks: Task[]): Promise<void> {
+  async clear(tasks: Task[], scope?: TaskScope): Promise<void> {
     await this.database.transaction("rw", this.database.tables, async () => {
+      if (scope) assertOrder((await this.list()).filter((task) => inTaskScope(task, scope)), tasks);
       for (const task of tasks) {
         await this.repositories.tasks.softDelete(task.id, task.revision);
       }
@@ -157,10 +277,10 @@ export class IndexedDbTaskAdapter {
     );
   }
 
-  async moveTask(expected: Task[], index: number, direction: -1 | 1): Promise<void> {
+  async moveTask(expected: Task[], index: number, direction: -1 | 1, scope?: TaskScope): Promise<void> {
     try {
       await this.database.transaction("rw", this.database.tables, async () => {
-        const current = await this.list();
+        const current = (await this.list()).filter((task) => inTaskScope(task, scope));
         assertOrder(current, expected);
         const from = current[index], to = current[index + direction];
         if (!from || !to) return;
@@ -226,16 +346,20 @@ export class IndexedDbTaskAdapter {
   }
 
   observe(onTasks: TaskListener, onError: ErrorListener, onTags?: (snapshot: TagSnapshot) => void,
-    onSubtasks?: (subtasks: Subtask[]) => void): () => void {
+    onSubtasks?: (subtasks: Subtask[]) => void, onWorkspaces?: (value: Workspaces) => void): () => void {
     const subscription: Subscription = onTags
-      ? liveQuery(() => this.database.transaction("r", [this.database.tasks, this.database.tags, this.database.taskTags, this.database.subtasks],
+      ? liveQuery(() => this.database.transaction("r", [this.database.tasks, this.database.tags, this.database.taskTags, this.database.subtasks,
+        this.database.projects, this.database.lists, this.database.categories],
         async () => {
-          const [tasks, snapshot, subtasks] = await Promise.all([
+          const [tasks, snapshot, subtasks, workspaces] = await Promise.all([
             this.list(), this.tagSnapshot(), onSubtasks ? this.repositories.subtasks.list() : [],
+            onWorkspaces ? this.workspaceSnapshot() : null,
           ]);
-          return { tasks, snapshot, subtasks };
+          return { tasks, snapshot, subtasks, workspaces };
         }))
-        .subscribe({ next: ({ tasks, snapshot, subtasks }) => { onTasks(tasks); onTags(snapshot); onSubtasks?.(subtasks); },
+        .subscribe({ next: ({ tasks, snapshot, subtasks, workspaces }) => {
+          onTasks(tasks); onTags(snapshot); onSubtasks?.(subtasks); if (workspaces) onWorkspaces?.(workspaces);
+        },
           error: (error) => onError(toStorageError(error)) })
       : this.repositories.tasks.observe().subscribe({ next: onTasks, error: onError });
     return () => subscription.unsubscribe();

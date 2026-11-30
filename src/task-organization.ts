@@ -25,11 +25,11 @@ export const filterOptions = {
   subtasks: { all: "All subtask states", has: "Has subtasks", incomplete: "Has incomplete subtasks", none: "No subtasks" },
 } as const;
 export type Filters = { [Key in keyof typeof filterOptions]: string } &
-  { tags: string[]; untagged: boolean };
-export const emptyFilters: Filters = { status: "all", priority: "all", due: "all", subtasks: "all", tags: [], untagged: false };
+  { tags: string[]; untagged: boolean; category: string };
+export const emptyFilters: Filters = { status: "all", priority: "all", due: "all", subtasks: "all", tags: [], untagged: false, category: "" };
 export const hasFilters = (filters: Filters): boolean =>
   filters.status !== "all" || filters.priority !== "all" || filters.due !== "all" ||
-  filters.subtasks !== "all" || filters.tags.length > 0 || filters.untagged;
+  filters.subtasks !== "all" || filters.tags.length > 0 || filters.untagged || !!filters.category;
 
 export const searchText = (value: string): string => value.normalize("NFKC").toLowerCase();
 export const searchTerms = (value: string): string[] => searchText(value.trim()).split(/\s+/u).filter(Boolean);
@@ -66,9 +66,10 @@ export function indexTasks(items: Task[], details: ReadonlyMap<string, TaskDetai
   });
 }
 
-function matchesFilters({ item, details, subtasks }: TaskResult, filters: Filters, today: string): boolean {
+function matchesFilters({ item, details, subtasks, record }: TaskResult, filters: Filters, today: string): boolean {
   if ((filters.status === "completed" && !item.checked) || (filters.status === "active" && item.checked)) return false;
   if (filters.priority !== "all" && Number(filters.priority) !== details?.priority) return false;
+  if (filters.category && (record?.categoryId ?? "none") !== filters.category) return false;
   const date = details?.dueDate;
   if (filters.due === "overdue" && (!date || date >= today || item.checked)) return false;
   if (filters.due === "today" && date !== today) return false;

@@ -3,23 +3,26 @@ import { validateTaskTitle } from "../task-title";
 import { DESCRIPTION_LIMIT, TAG_NAME_LIMIT, detailsError, normalizeTagName, priorityLabels, type TaskDetails } from "../task-details";
 import type { Subtask, Tag, TaskPriority } from "../data/models";
 import { SubtaskEditor, type SubtaskAction } from "./Subtasks";
+import type { Assignment, Workspaces } from "../workspaces";
 
-export type EditResult = { ok: true } | { ok: false; message: string; conflict?: boolean };
+export type EditResult = { ok: true; assignment?: Assignment } | { ok: false; message: string; conflict?: boolean };
 interface TaskEditorProps {
   title: string;
   completed: boolean;
   creating: boolean;
   details: TaskDetails | undefined;
   availableTags: Tag[];
+  assignment: Assignment | undefined;
+  workspaces: Workspaces;
   subtaskItems: Subtask[] | undefined;
   onSubtask: (action: SubtaskAction) => Promise<string | null>;
   unavailable: boolean;
-  onSave: (title: string, details?: TaskDetails) => Promise<EditResult>;
+  onSave: (title: string, details?: TaskDetails, assignment?: Assignment) => Promise<EditResult>;
   onReview: () => Promise<EditResult>;
   onClose: () => void;
 }
 
-export function TaskEditor({ title, completed, creating, details, availableTags, subtaskItems, onSubtask, unavailable, onSave, onReview, onClose }: TaskEditorProps) {
+export function TaskEditor({ title, completed, creating, details, availableTags, assignment, workspaces, subtaskItems, onSubtask, unavailable, onSave, onReview, onClose }: TaskEditorProps) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -27,6 +30,7 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
   const busy = useRef(false);
   const [draft, setDraft] = useState(title);
   const [richDraft, setRichDraft] = useState(details);
+  const [placement, setPlacement] = useState(assignment);
   const [tagName, setTagName] = useState("");
   const [tagFeedback, setTagFeedback] = useState("");
   const [reviewed, setReviewed] = useState(false);
@@ -54,7 +58,8 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
 
   const close = () => {
     if (busy.current || subtaskPending) return;
-    if (draft !== title || tagName.trim() || subtaskDraft || JSON.stringify(richDraft) !== JSON.stringify(details)) setConfirmDiscard(true);
+    if (draft !== title || tagName.trim() || subtaskDraft || JSON.stringify(richDraft) !== JSON.stringify(details) ||
+      JSON.stringify(placement) !== JSON.stringify(assignment)) setConfirmDiscard(true);
     else onClose();
   };
   const run = async (action: () => Promise<EditResult>, closeOnSuccess: boolean) => {
@@ -66,7 +71,15 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
       const result = await action();
       if (!result.ok) setError(result);
       else if (closeOnSuccess) onClose();
-      else { setReviewed(true); input.current?.focus(); }
+      else {
+        const latest = result.assignment;
+        if (assignment && latest) setPlacement((current) => current && ({
+          listId: current.listId === assignment.listId ? latest.listId : current.listId,
+          categoryId: current.categoryId === assignment.categoryId ? latest.categoryId : current.categoryId,
+        }));
+        setReviewed(true);
+        input.current?.focus();
+      }
     } catch {
       setError({ ok: false, message: "The task could not be saved. Try again." });
     } finally {
@@ -81,7 +94,7 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
     const validation = validateTaskTitle(draft) ||
       (tagName.trim() ? "Add the entered tag or clear its name before saving." : richDraft && detailsError(richDraft));
     if (validation) { setError({ ok: false, message: validation }); input.current?.focus(); return; }
-    void run(() => onSave(draft.trim(), richDraft), true);
+    void run(() => onSave(draft.trim(), richDraft, placement), true);
   };
 
   const addTag = (name: string, selectedId?: string) => {
@@ -110,6 +123,23 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
         <textarea id={`${id}-title`} ref={input} rows={richDraft ? 2 : 3} value={draft} onChange={(event) => setDraft(event.target.value)} readOnly={pending || unavailable} aria-describedby={`${id}-feedback`} />
         {richDraft && <fieldset className="task-detail-fields" disabled={pending || unavailable}>
           <legend>Optional details</legend>
+          {placement && <div className="task-detail-pair">
+            <label>Destination<select value={placement.listId ?? ""} onChange={(event) => setPlacement({ ...placement, listId: event.target.value || null })}>
+              <option value="">Inbox</option>
+              {workspaces.lists.filter((list) => list.projectId === null || list.id === placement.listId ||
+                workspaces.projects.some((project) => project.id === list.projectId && project.archivedAt === null))
+                .map((list) => <option key={list.id} value={list.id}>{workspaces.projects.find((project) => project.id === list.projectId)?.name
+                  ? `${workspaces.projects.find((project) => project.id === list.projectId)?.name} / ${list.name}` : list.name}</option>)}
+              {placement.listId && !workspaces.lists.some((list) => list.id === placement.listId) &&
+                <option value={placement.listId}>Unavailable list</option>}
+            </select></label>
+            <label>Category<select value={placement.categoryId ?? ""} onChange={(event) => setPlacement({ ...placement, categoryId: event.target.value || null })}>
+              <option value="">No category</option>
+              {workspaces.categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+              {placement.categoryId && !workspaces.categories.some((category) => category.id === placement.categoryId) &&
+                <option value={placement.categoryId}>Unavailable category</option>}
+            </select></label>
+          </div>}
           <label htmlFor={`${id}-notes`}>Description</label>
           <textarea id={`${id}-notes`} rows={3} maxLength={DESCRIPTION_LIMIT} value={richDraft.notes} onChange={(event) => setRichDraft({ ...richDraft, notes: event.target.value })} />
           <div className="task-detail-pair">
@@ -146,7 +176,11 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
         {reviewed && details && <details open><summary>Latest saved details</summary>
           <p>Description: {details.notes || "None"}</p><p>Priority: {priorityLabels[details.priority]}</p>
           <p>Due date: {details.dueDate || "None"}</p><p>Tags: {details.tags.map(({ name }) => name).join(", ") || "None"}</p>
-          <p role="status">Your draft is unchanged. Saving will apply the values in this form.</p>
+          {assignment && <>
+            <p>Destination: {assignment.listId ? workspaces.lists.find(({ id }) => id === assignment.listId)?.name ?? "Unavailable list" : "Inbox"}</p>
+            <p>Category: {assignment.categoryId ? workspaces.categories.find(({ id }) => id === assignment.categoryId)?.name ?? "Unavailable category" : "None"}</p>
+          </>}
+          <p role="status">Review your draft before saving. Destination and category fields you left untouched follow the latest saved version.</p>
         </details>}
         {confirmDiscard ? (
           <div className="button-row"><p role="status">Discard your unsaved changes?</p><button type="button" className="secondary-button" onClick={onClose}>Discard changes</button><button ref={keepEditing} type="button" className="secondary-button" onClick={() => { setConfirmDiscard(false); input.current?.focus(); }}>Keep editing</button></div>

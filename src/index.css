@@ -181,5 +181,32 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .subtask-list li { margin: .25rem 0; padding: .25rem 0 .5rem; border-bottom: 1px solid var(--border); }
 .subtask-list label { display: flex; align-items: center; gap: .4rem; min-height: 44px; }
 .subtask-list input { flex: none; width: 20px; height: 20px; accent-color: var(--accent-action); }
+.workspace-panel { padding-block: .75rem 1.25rem; overflow-wrap: anywhere; }
+.workspace-panel h2 { margin: 1rem 0 .5rem; font-size: 1.3rem; }
+.workspace-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; }
+.workspace-card { min-width: 0; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.workspace-card h3 { margin: 0; font-size: 1.15rem; }
+.workspace-description { white-space: pre-wrap; }
+.workspace-color { display: inline-block; width: .7rem; height: .7rem; margin-inline-end: .45rem; border-radius: 50%; }
+.workspace-panel progress { display: block; max-width: 100%; accent-color: var(--accent-action); margin-bottom: .65rem; }
+.workspace-panel details { margin-top: .75rem; }
+.workspace-panel summary, .workspace-nav summary { min-height: 44px; padding: .6rem 0; cursor: pointer; font-weight: 650; }
+.workspace-panel summary:focus-visible, .workspace-nav summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.workspace-items { margin: .5rem 0; padding: 0; list-style: none; }
+.workspace-items li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem 0; border-bottom: 1px solid var(--border); }
+.workspace-items a, .workspace-card h3 a { display: inline-block; min-height: 44px; padding-block: .6rem; }
+.workspace-form label { display: grid; min-width: 0; gap: .25rem; }
+.workspace-form input, .workspace-form select { min-width: 0; width: 100%; min-height: 44px; padding: .35rem .55rem; border: 1px solid var(--muted); border-radius: .65rem; background: var(--canvas); color: var(--text); }
+.workspace-panel button, .workspace-panel a, .workspace-nav a { overflow-wrap: anywhere; max-width: 100%; text-align: start; }
+.workspace-nav { margin-top: .4rem; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
+.workspace-nav ul { padding-inline-start: .9rem; margin: 0; list-style: none; }
+.workspace-nav a { display: block; padding: .6rem .3rem; min-height: 44px; }
+.workspace-nav [aria-current="page"] { color: var(--accent-foreground); font-weight: 750; }
+.topbar > :first-child { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .workspace-nav { display: none; }
+  .mobile-overflow { max-height: calc(100dvh - 82px - env(safe-area-inset-bottom)); overflow: auto; }
+}
+@media (min-width: 681px) and (max-height: 820px) { .sidebar { overflow: auto; }.sidebar-note { display: none; } }
 @media (prefers-reduced-motion: no-preference) { a, button, input, select, .task-row { transition: color .16s ease, background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .16s ease; } .primary-button:hover { transform: translateY(-1px); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }

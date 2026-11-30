@@ -356,7 +356,7 @@ export interface TodoRepositories {
   tasks: TaskRepository;
   subtasks: EntityRepository<Subtask>;
   projects: EntityRepository<Project>;
-  lists: EntityRepository<TaskList>;
+  lists: ListRepository;
   categories: EntityRepository<Category>;
   tags: EntityRepository<Tag>;
   taskTags: TaskTagRepository;
@@ -369,6 +369,37 @@ export interface TodoRepositories {
   migrationRecords: EntityRepository<MigrationRecord>;
   deletionBatches: EntityRepository<DeletionBatch>;
   applicationMetadata: EntityRepository<ApplicationMetadata>;
+}
+
+interface ListRepository extends EntityRepository<TaskList> {
+  updateWithTasks(id: string, revision: number, changes: EntityUpdateInput<TaskList>): Promise<TaskList>;
+}
+
+class DexieListRepository extends DexieEntityRepository<TaskList> implements ListRepository {
+  async updateWithTasks(id: string, revision: number, changes: EntityUpdateInput<TaskList>): Promise<TaskList> {
+    try {
+      return await this.database.transaction("rw", this.database.tables, async () => {
+        const current = await this.get(id);
+        if (!current || current.deletedAt !== null) throw new StorageNotFoundError(id);
+        if (current.revision !== revision) throw new StorageConflictError(id, revision, current.revision);
+        const updatedAt = this.dependencies.now();
+        const list = this.parse({ ...current, ...changes, updatedAt, revision: revision + 1 });
+        const children = current.projectId === list.projectId ? [] :
+          await this.database.tasks.where("listId").equals(id).toArray();
+        const tasks = children.map((task) => taskSchema.parse({
+          ...task, projectId: list.projectId, updatedAt, revision: task.revision + 1,
+        }));
+        await this.integrity.validateTogether([
+          { tableName: "lists", entity: list }, ...tasks.map((entity) => ({ tableName: "tasks", entity })),
+        ]);
+        await this.database.lists.put(list);
+        if (tasks.length) await this.database.tasks.bulkPut(tasks);
+        return list;
+      });
+    } catch (error) {
+      throw toStorageError(error);
+    }
+  }
 }
 
 interface TaskTagRepository extends EntityRepository<TaskTag> {
@@ -409,7 +440,7 @@ export function createTodoRepositories(
     ),
     subtasks: repository(database.subtasks, subtaskSchema),
     projects: repository(database.projects, projectSchema),
-    lists: repository(database.lists, taskListSchema),
+    lists: new DexieListRepository(database, database.lists, taskListSchema, dependencies, integrity),
     categories: repository(database.categories, categorySchema),
     tags: repository(database.tags, tagSchema),
     taskTags: new DexieTaskTagRepository(database, database.taskTags, taskTagSchema, dependencies, integrity),

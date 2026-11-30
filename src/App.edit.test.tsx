@@ -146,6 +146,7 @@ test("legacy conflict retains the draft until explicit review and retry", async 
   expect(titleInput()).toHaveValue("My draft");
   fireEvent.click(screen.getByRole("button", { name: "Review latest version" }));
   expect(await screen.findByText(/Current title: Newer title/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled());
   await act(async () => save());
   expect(screen.getByRole("checkbox", { name: "My draft" })).toBeChecked();
 });

@@ -206,11 +206,21 @@ export class RelationshipIntegrityManager {
         }
         break;
       }
-      case "lists":
+      case "lists": {
         if ("projectId" in entity && entity.projectId) {
           await this.requireActive("projects", entity.projectId, candidates);
         }
+        const list = taskListSchema.parse(entity);
+        const stored = await this.database.lists.get(list.id);
+        if (stored && stored.projectId !== list.projectId) {
+          const children = await this.database.tasks.where("listId").equals(list.id).toArray();
+          if (children.some((task) => {
+            const candidate = (candidates.get(this.key("tasks", task.id)) ?? task) as Task;
+            return candidate.deletedAt === null && candidate.listId === list.id && candidate.projectId !== list.projectId;
+          })) throw new StorageIntegrityError(list.id, "Move the list and its tasks in one transaction.");
+        }
         break;
+      }
       case "subtasks":
         if ("taskId" in entity) {
           await this.requireActive("tasks", entity.taskId, candidates);

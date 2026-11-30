@@ -4,7 +4,7 @@ import type { ThemePreference } from "../theme";
 export const destinations = [
   ["dashboard", "Dashboard"], ["today", "Today"], ["upcoming", "Upcoming"],
   ["calendar", "Calendar"], ["completed", "Completed"], ["projects", "Projects"],
-  ["insights", "Insights"], ["settings", "Settings"],
+  ["insights", "Insights"], ["settings", "Settings"], ["inbox", "Inbox"],
 ] as const;
 export type Destination = typeof destinations[number][0];
 
@@ -13,15 +13,17 @@ interface AppShellProps {
   title: string;
   theme: ThemePreference;
   onThemeChange: (value: ThemePreference) => void;
+  organization?: ReactNode;
   children: ReactNode;
 }
 
 const glyphs: Record<Destination, string> = {
   dashboard: "⌂", today: "✓", upcoming: "→", calendar: "□",
-  completed: "●", projects: "▱", insights: "↗", settings: "⚙",
+  completed: "●", projects: "▱", insights: "↗", settings: "⚙", inbox: "▤",
 };
+const mobilePrimary = new Set<Destination>(["today", "inbox", "projects", "completed"]);
 
-export function AppShell({ active, title, theme, onThemeChange, children }: AppShellProps): ReactElement {
+export function AppShell({ active, title, theme, onThemeChange, organization, children }: AppShellProps): ReactElement {
   const [moreOpen, setMoreOpen] = useState(false);
   return (
     <div className="app-shell">
@@ -32,8 +34,8 @@ export function AppShell({ active, title, theme, onThemeChange, children }: AppS
           <span><strong>Todo</strong><small>Make space for progress</small></span>
         </a>
         <nav className="primary-nav" aria-label="Primary navigation">
-          {destinations.map(([id, label], index) => (
-            <a key={id} href={`#/${id}`} aria-current={active === id ? "page" : undefined} className={index > 3 ? "nav-secondary" : undefined}>
+          {destinations.map(([id, label]) => (
+            <a key={id} href={`#/${id}`} aria-current={active === id ? "page" : undefined} className={mobilePrimary.has(id) ? undefined : "nav-secondary"}>
               <span aria-hidden="true">{glyphs[id]}</span><span>{label}</span>
             </a>
           ))}
@@ -41,9 +43,11 @@ export function AppShell({ active, title, theme, onThemeChange, children }: AppS
             <span aria-hidden="true">•••</span><span>More</span>
           </button>
         </nav>
+        {organization}
         {moreOpen && (
           <nav id="mobile-overflow" className="mobile-overflow" aria-label="More navigation">
-            {destinations.slice(4).map(([id, label]) => <a key={id} href={`#/${id}`} onClick={() => setMoreOpen(false)}>{label}</a>)}
+            {destinations.filter(([id]) => !mobilePrimary.has(id)).map(([id, label]) => <a key={id} href={`#/${id}`}
+              aria-current={active === id ? "page" : undefined} onClick={() => setMoreOpen(false)}>{label}</a>)}
           </nav>
         )}
         <div className="sidebar-note"><span aria-hidden="true">✦</span><p><strong>Local by design</strong><br />Your tasks stay on this device.</p></div>

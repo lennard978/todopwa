@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import type { Tag } from "../data/models";
+import type { Category, Tag } from "../data/models";
 import { emptyFilters, filterOptions, hasFilters, legacySorts, sortOptions, sorts, type Filters, type Sort } from "../task-organization";
 
 interface Props {
@@ -11,10 +11,11 @@ interface Props {
   onSort: (sort: Sort) => void;
   rich: boolean;
   tags: Tag[];
+  categories: Category[];
   count: number;
 }
 
-export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onSort, rich, tags, count }: Props) {
+export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onSort, rich, tags, categories, count }: Props) {
   const searchInput = useRef<HTMLInputElement>(null);
   const filterSummary = useRef<HTMLElement>(null);
   function select(key: keyof typeof filterOptions, label: string) {
@@ -35,6 +36,10 @@ export function TaskViewControls({ query, onQuery, filters, onFilters, sort, onS
       <div className="task-view-fields">
         {select("status", "Status")}
         {rich && <>{select("priority", "Priority filter")}{select("due", "Due date filter")}{select("subtasks", "Subtask filter")}</>}
+        {rich && <label>Category filter<select value={filters.category} onChange={(event) => onFilters({ ...filters, category: event.target.value })}>
+          <option value="">All categories</option><option value="none">No category</option>
+          {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+        </select></label>}
       </div>
       {rich && <fieldset className="task-tag-filters">
         <legend>Tags</legend>
