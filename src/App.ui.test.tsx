@@ -54,13 +54,13 @@ test("system theme responds to operating-system changes", () => {
 test("hash navigation renders honest placeholders and active state", () => {
   render(<App />);
   act(() => {
-    window.location.hash = "#/calendar";
+    window.location.hash = "#/insights";
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 
-  expect(screen.getByRole("heading", { level: 1, name: "Calendar" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Calendar is coming next" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Calendar" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("heading", { level: 1, name: "Insights" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Insights is coming next" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByRole("link", { name: "Return to Today" })).toHaveAttribute("href", "#/today");
 });
 
@@ -70,6 +70,16 @@ test("mobile overflow navigation is keyboard-accessible", () => {
   fireEvent.click(more);
   expect(more).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("navigation", { name: "More navigation" })).toBeInTheDocument();
+});
+
+test("legacy Calendar offers an explicit upgrade without initializing IndexedDB", () => {
+  window.location.hash = "#/calendar";
+  const loadRuntime = vi.fn();
+  render(<App loadRuntime={loadRuntime} />);
+  expect(screen.getByRole("heading", { level: 1, name: "Calendar" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Preview storage upgrade" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Task calendar" })).not.toBeInTheDocument();
+  expect(loadRuntime).not.toHaveBeenCalled();
 });
 
 test("empty task storage presents a useful empty state without migration", () => {

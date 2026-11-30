@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { validateTaskTitle } from "../task-title";
 import { DESCRIPTION_LIMIT, TAG_NAME_LIMIT, detailsError, normalizeTagName, priorityLabels, type TaskDetails } from "../task-details";
 import type { Subtask, Tag, TaskPriority } from "../data/models";
@@ -16,13 +16,14 @@ interface TaskEditorProps {
   workspaces: Workspaces;
   subtaskItems: Subtask[] | undefined;
   onSubtask: (action: SubtaskAction) => Promise<string | null>;
+  extension?: ((disabled: boolean, onBusy: (busy: boolean) => void) => ReactNode) | undefined;
   unavailable: boolean;
   onSave: (title: string, details?: TaskDetails, assignment?: Assignment) => Promise<EditResult>;
   onReview: () => Promise<EditResult>;
   onClose: () => void;
 }
 
-export function TaskEditor({ title, completed, creating, details, availableTags, assignment, workspaces, subtaskItems, onSubtask, unavailable, onSave, onReview, onClose }: TaskEditorProps) {
+export function TaskEditor({ title, completed, creating, details, availableTags, assignment, workspaces, subtaskItems, onSubtask, extension, unavailable, onSave, onReview, onClose }: TaskEditorProps) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -38,6 +39,8 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [subtaskDraft, setSubtaskDraft] = useState(false);
   const [subtaskPending, setSubtaskPending] = useState(false);
+  const [schedulePending, setSchedulePending] = useState(false);
+  const childPending = subtaskPending || schedulePending;
   const [error, setError] = useState<Extract<EditResult, { ok: false }> | null>(null);
   useEffect(() => {
     const previous = document.activeElement;
@@ -57,7 +60,7 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
   }, [confirmDiscard]);
 
   const close = () => {
-    if (busy.current || subtaskPending) return;
+    if (busy.current || childPending) return;
     if (draft !== title || tagName.trim() || subtaskDraft || JSON.stringify(richDraft) !== JSON.stringify(details) ||
       JSON.stringify(placement) !== JSON.stringify(assignment)) setConfirmDiscard(true);
     else onClose();
@@ -89,7 +92,7 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy.current || subtaskPending || unavailable || error?.conflict) return;
+    if (busy.current || childPending || unavailable || error?.conflict) return;
     if (subtaskDraft) { setError({ ok: false, message: "Save or discard the subtask draft before closing the task editor." }); return; }
     const validation = validateTaskTitle(draft) ||
       (tagName.trim() ? "Add the entered tag or clear its name before saving." : richDraft && detailsError(richDraft));
@@ -116,7 +119,7 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
 
   return (
     <dialog ref={dialog} className="task-editor" aria-labelledby={id} onCancel={(event) => { event.preventDefault(); close(); }}>
-      <header><h2 id={id}>{creating ? "Create task with details" : "Edit task"}</h2><button type="button" className="icon-button" aria-label="Close editor" onClick={close} disabled={pending || subtaskPending}>×</button></header>
+      <header><h2 id={id}>{creating ? "Create task with details" : "Edit task"}</h2><button type="button" className="icon-button" aria-label="Close editor" onClick={close} disabled={pending || childPending}>×</button></header>
       {!creating && <p>{completed ? "Completed" : "Open"} · Current title: {title}</p>}
       <form onSubmit={submit}>
         <label htmlFor={`${id}-title`}>Task title</label>
@@ -185,11 +188,12 @@ export function TaskEditor({ title, completed, creating, details, availableTags,
         {confirmDiscard ? (
           <div className="button-row"><p role="status">Discard your unsaved changes?</p><button type="button" className="secondary-button" onClick={onClose}>Discard changes</button><button ref={keepEditing} type="button" className="secondary-button" onClick={() => { setConfirmDiscard(false); input.current?.focus(); }}>Keep editing</button></div>
         ) : (
-          <div className="button-row"><button type="submit" className="primary-button" disabled={pending || subtaskPending || unavailable || error?.conflict}>{creating ? "Create task" : "Save changes"}</button><button type="button" className="secondary-button" disabled={pending || subtaskPending} onClick={close}>Cancel</button></div>
+          <div className="button-row"><button type="submit" className="primary-button" disabled={pending || childPending || unavailable || error?.conflict}>{creating ? "Create task" : "Save changes"}</button><button type="button" className="secondary-button" disabled={pending || childPending} onClick={close}>Cancel</button></div>
         )}
       </form>
       {subtaskItems && <SubtaskEditor items={subtaskItems} onAction={onSubtask} disabled={unavailable || pending || confirmDiscard}
         onDraft={setSubtaskDraft} onPending={setSubtaskPending} />}
+      {extension?.(unavailable || pending || confirmDiscard || subtaskPending, setSchedulePending)}
     </dialog>
   );
 }

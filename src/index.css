@@ -224,6 +224,23 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .global-search section { display: grid; gap: .35rem; margin-top: .6rem; }
 .global-search .secondary-button { overflow-wrap: anywhere; text-align: start; }
 .topbar-actions { flex-wrap: wrap; max-width: 100%; }
+.calendar-panel, .reminder-panel { padding: .7rem; margin: .65rem 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.calendar-title { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .3rem; margin-block: .6rem; }
+.calendar-title h2 { margin: 0; font-size: clamp(1rem, 3vw, 1.35rem); text-align: center; overflow-wrap: anywhere; }
+.calendar-title button { padding: 0 .7rem; }
+.calendar-grid { margin-top: .65rem; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .18rem; }
+.calendar-weekday { text-align: center; font-size: .72rem; overflow: hidden; }
+.calendar-day { display: grid; justify-items: center; align-content: center; min-width: 0; min-height: 44px; padding: .1rem;
+  border: 1px solid var(--border); border-radius: .4rem; background: var(--canvas); color: var(--text); cursor: pointer; font-size: .8rem; }
+.calendar-day[aria-current="date"] { border-style: dashed; border-color: var(--accent-foreground); font-weight: 750; }
+.calendar-day[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-foreground); color: var(--accent-foreground); font-weight: 750; }
+.calendar-other-month { color: var(--muted); }
+.calendar-count { color: var(--accent-foreground); font-size: .7rem; }
+.task-schedule { margin-top: .7rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+.task-schedule summary { min-height: 44px; padding-block: .6rem; cursor: pointer; font-weight: 650; }
+.task-schedule fieldset { margin-bottom: .5rem; }
+.task-schedule .task-tag-filters input { width: auto; }
+.reminder-panel h2 { margin-top: 0; }
 .topbar > :first-child { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 680px) {
   .workspace-nav { display: none; }

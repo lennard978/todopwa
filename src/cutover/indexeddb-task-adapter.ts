@@ -1,12 +1,14 @@
 import { liveQuery, type Subscription } from "dexie";
 import { StorageConflictError, StorageError, StorageNotFoundError, toStorageError } from "../data/errors";
-import type { Subtask, Task, TaskList } from "../data/models";
+import type { RecurrenceRule, Subtask, Task, TaskList } from "../data/models";
 import type { TodoRepositories } from "../data/repositories";
 import type { TodoDatabase } from "../data/database";
 import { detailsError, emptyDetails, linkVersions, localCalendarDate, normalizeTagName, type TagSnapshot, type TaskDetails } from "../task-details";
 import { validateTaskTitle } from "../task-title";
 import { moveItem } from "../task-organization";
 import { inTaskScope, type Assignment, type TaskScope, type WorkspaceAction, type WorkspaceRecord, type Workspaces } from "../workspaces";
+import { SchedulingRepository } from "../data/scheduling-repository";
+import { DISABLED_SCHEDULE } from "../scheduling";
 
 function assertOrder(current: Array<Task | Subtask>, expected: Array<Task | Subtask>): void {
   if (current.length !== expected.length || current.some((item, index) =>
@@ -24,11 +26,14 @@ export type TaskListener = (tasks: Task[]) => void;
 export type ErrorListener = (error: StorageError) => void;
 
 export class IndexedDbTaskAdapter {
+  readonly scheduling: SchedulingRepository;
   constructor(
     private readonly database: TodoDatabase,
     private readonly repositories: TodoRepositories,
     private readonly now: () => string = () => new Date().toISOString()
-  ) {}
+  ) {
+    this.scheduling = new SchedulingRepository(database, repositories, now);
+  }
 
   list(): Promise<Task[]> {
     return this.repositories.tasks.list();
@@ -63,6 +68,12 @@ export class IndexedDbTaskAdapter {
       const current = await this.repositories.tasks.get(id);
       if (!current || current.deletedAt !== null) throw new StorageNotFoundError(id);
       if (current.revision !== revision) throw new StorageConflictError(id, revision, current.revision);
+      if (!details.dueDate && current.dueAt) {
+        const rule = await this.database.recurrenceRules.where("taskId").equals(id).first();
+        if (rule && !rule.deletedAt && rule.endsAt !== DISABLED_SCHEDULE) {
+          throw new StorageError("validation-failed", "Disable repetition before removing the start date.");
+        }
+      }
       const links = await this.database.taskTags.where("taskId").equals(id).toArray();
       if (linkVersions(links, id) !== expectedLinks) throw new StorageError("conflict", "Task tags changed in another tab.");
       const changes = this.detailFields(title.trim(), details, current.dueAt);
@@ -258,8 +269,15 @@ export class IndexedDbTaskAdapter {
     return this.repositories.tasks.update(id, revision, { title });
   }
 
-  delete(task: Task): Promise<Task> {
-    return this.repositories.tasks.softDelete(task.id, task.revision);
+  delete(task: Task, expectedSchedule?: Pick<RecurrenceRule, "id" | "revision">): Promise<Task> {
+    return this.database.transaction("rw", this.database.tables, async () => {
+      const rule = await this.database.recurrenceRules.where("taskId").equals(task.id).first();
+      const active = rule && !rule.deletedAt ? rule : undefined;
+      if (active?.id !== expectedSchedule?.id || active?.revision !== expectedSchedule?.revision) {
+        throw new StorageError("conflict", "This task has a saved schedule. Review it before deleting.");
+      }
+      return this.repositories.tasks.softDelete(task.id, task.revision);
+    });
   }
 
   async clear(tasks: Task[], scope?: TaskScope): Promise<void> {
@@ -271,6 +289,10 @@ export class IndexedDbTaskAdapter {
           throw new StorageError("conflict", "The local day changed. Review the current list before clearing.");
         }
         assertOrder((await this.list()).filter((task) => inTaskScope(task, scope, archived)), tasks);
+      }
+      if (tasks.length && (await this.database.recurrenceRules.where("taskId").anyOf(tasks.map(({ id }) => id))
+        .filter((rule) => rule.deletedAt === null).count())) {
+        throw new StorageError("conflict", "The list includes a saved series. Delete series individually after review.");
       }
       for (const task of tasks) {
         await this.repositories.tasks.softDelete(task.id, task.revision);

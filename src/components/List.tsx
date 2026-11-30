@@ -12,6 +12,7 @@ interface ListProps {
   showClear?: boolean;
   groupLabels?: ReadonlyMap<string, string> | undefined;
   contexts?: ReadonlyMap<string, string> | undefined;
+  occurrences?: ReadonlyMap<string, unknown> | undefined;
   day?: string;
   emptyMessage?: string | undefined;
   moveTask?: ((index: number, direction: -1 | 1) => void) | undefined;
@@ -39,7 +40,7 @@ function CardDetails({ details, completed, today }: { details: TaskDetails; comp
 }
 
 export const List = ({ items, details, subtasks, hasTasks = false, showClear = true, groupLabels, contexts, day,
-  emptyMessage, moveTask, deleteItem, editItem, checkedItem, clearItems }: ListProps): ReactElement => {
+  emptyMessage, moveTask, deleteItem, editItem, checkedItem, clearItems, occurrences }: ListProps): ReactElement => {
   const remainingItems = items.filter((item) => !item.checked).length;
   const completedItems = items.length - remainingItems;
   const today = day ?? localCalendarDate(new Date());
@@ -64,12 +65,14 @@ export const List = ({ items, details, subtasks, hasTasks = false, showClear = t
         {items.map((item, index) => {
           const metadata = details?.get(item.id);
           const children = subtasks?.get(item.id);
+          const occurrence = occurrences?.has(item.id);
+          const name = occurrence && metadata?.dueDate ? `${item.title}, occurrence ${metadata.dueDate}` : item.title;
           const label = groupLabels?.get(item.id);
           const prev = items[index - 1];
           return <Fragment key={item.id}>
           {label && (!prev || groupLabels?.get(prev.id) !== label) && <li className="smart-group"><h3>{label}</h3></li>}
           <li className={`task-row${item.checked ? " is-complete" : ""}`}>
-            <input id={`task-${item.id}`} aria-label={item.title} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
+            <input id={`task-${item.id}`} aria-label={name} onChange={() => checkedItem(item.id)} type="checkbox" checked={item.checked} />
             <div className="task-summary">
               <label htmlFor={`task-${item.id}`}><span>{item.title}</span><small aria-hidden="true">{item.checked ? "Completed" : "Open"}</small></label>
               {contexts?.get(item.id) && <p className="task-context">{contexts.get(item.id)}</p>}
@@ -83,8 +86,9 @@ export const List = ({ items, details, subtasks, hasTasks = false, showClear = t
                 onClick={() => { if (index + 1 < items.length) moveTask(index, 1); }}>↓</button>
             </div>}
             <div className="task-actions">
-              <button type="button" aria-label={`Edit ${item.title}`} onClick={() => editItem(item)} className="text-button">Edit</button>
-              <button type="button" aria-label={`Delete ${item.title}`} onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>
+              <button type="button" aria-label={`Edit ${name}`} onClick={() => editItem(item)} className="text-button">Edit</button>
+              {(!occurrence || !item.checked) && <button type="button" aria-label={`${occurrence ? "Skip occurrence" : "Delete"} ${name}`}
+                onClick={() => deleteItem(item.id)} className="icon-button delete-button"><span aria-hidden="true">×</span></button>}
             </div>
           </li>
           </Fragment>;

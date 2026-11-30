@@ -8,9 +8,10 @@ import { workspaceHref, type Workspaces } from "../workspaces";
 const dayFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeZone: "UTC" });
 const dueFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
-export function Dashboard({ day, stats, rich, legacy, workspaces, counts, onEdit }: {
+export function Dashboard({ day, stats, rich, legacy, workspaces, counts, occurrences, onEdit }: {
   day: string; stats: ReturnType<typeof dashboardStats>; rich: boolean; legacy: Task[];
   workspaces: Workspaces; counts: ReadonlyMap<string, { active: number; completed: number }>;
+  occurrences?: ReadonlyMap<string, unknown>;
   onEdit: (task: Task) => void;
 }) {
   const active = rich ? stats.active : legacy.filter(({ checked }) => !checked).length;
@@ -20,7 +21,7 @@ export function Dashboard({ day, stats, rich, legacy, workspaces, counts, onEdit
       <h3>{title}</h3>
       {items.length === 0 ? <p>No tasks in this group.</p> : items.map((task) => <div className="dashboard-task" key={task.id}>
         <button type="button" className="text-button" onClick={() => onEdit({ id: task.id, title: task.title, checked: false })}>{task.title}</button>
-        <time dateTime={dueDate(task)}>{dueFormatter.format(new Date(`${dueDate(task)}T00:00:00Z`))}</time>
+        <span>{occurrences?.has(task.id) && "Occurrence · "}<time dateTime={dueDate(task)}>{dueFormatter.format(new Date(`${dueDate(task)}T00:00:00Z`))}</time></span>
       </div>)}
       <a href={href}>View {title.toLowerCase()}</a>
     </section>;
