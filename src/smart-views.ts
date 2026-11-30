@@ -68,14 +68,19 @@ export function untilClockCheck(now: Date): number {
   return Math.max(1, Math.min(midnight.getTime() - now.getTime(), 15 * 60 * 1000));
 }
 
-export function useLocalDay(): string {
-  const [day, setDay] = useState(() => localCalendarDate(new Date()));
+function localClock(now: Date) {
+  return { day: localCalendarDate(now), zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+}
+
+export function useLocalClock() {
+  const [clock, setClock] = useState(() => localClock(new Date()));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {
       clearTimeout(timer);
       const now = new Date();
-      setDay(localCalendarDate(now));
+      const next = localClock(now);
+      setClock((current) => current.day === next.day && current.zone === next.zone ? current : next);
       timer = setTimeout(refresh, untilClockCheck(now));
     };
     refresh();
@@ -89,5 +94,7 @@ export function useLocalDay(): string {
       window.removeEventListener("pageshow", refresh);
     };
   }, []);
-  return day;
+  return clock;
 }
+
+export function useLocalDay(): string { return useLocalClock().day; }

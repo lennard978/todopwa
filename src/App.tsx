@@ -47,6 +47,8 @@ const LazyStorageMigrationPanel = lazy(() =>
     default: module.StorageMigrationPanel,
   }))
 );
+const LazyInsights = lazy(() => import("./components/Insights"));
+const LazyLegacyInsights = lazy(() => import("./components/Insights").then((module) => ({ default: module.LegacyInsights })));
 const LazyCalendar = lazy(() => import("./components/Calendar"));
 const LazyDueReminders = lazy(() => import("./components/DueReminders").then((module) => ({ default: module.DueReminders })));
 const LazyTaskSchedule = lazy(() => import("./components/TaskSchedule").then((module) => ({ default: module.TaskSchedule })));
@@ -131,7 +133,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
   const [observedWorkspaces, setWorkspaces] = useState<Workspaces | null>(null);
   const workspaces = observedWorkspaces ?? emptyWorkspaces;
-  const [scheduling, setScheduling] = useState(emptyScheduling);
+  const [observedScheduling, setScheduling] = useState<typeof emptyScheduling | null>(null);
+  const scheduling = observedScheduling ?? emptyScheduling;
   const projectedSchedule = useMemo(() => projectSchedule(indexedItems, scheduling), [indexedItems, scheduling]);
   const counts = useMemo(() => projectCounts(projectedSchedule.rows), [projectedSchedule.rows]);
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
@@ -160,6 +163,8 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const destination = route.root;
   const [searchOpen, setSearchOpen] = useState(false);
   const today = useLocalDay();
+  const insightsData = useMemo(() => ({ tasks: indexedItems, subtasks, workspaces, tags: tagSnapshot, scheduling }),
+    [indexedItems, subtasks, workspaces, tagSnapshot, scheduling]);
   const [calendarSelection, setCalendarSelection] = useState("");
   const calendarDay = calendarSelection || today;
   const [calendarProject, setCalendarProject] = useState("");
@@ -946,7 +951,20 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         <LazyDueReminders reminders={scheduling.reminders} tasks={indexedItems}
           occurrences={projectedSchedule.projected} onAction={performSchedule} />
       </Suspense>}
-      {!isTaskView ? (
+      {destination === "insights" ? (
+        <>
+          {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
+          <DynamicImportBoundary fallback="Insights could not be loaded. Reload before retrying.">
+            <Suspense fallback={<p role="status">Loading insights…</p>}>
+              {mode.phase === "legacy" && !storageWarning ? <LazyLegacyInsights tasks={legacyItems} /> :
+                rich && !restoring && observedWorkspaces && (observedScheduling || !runtime?.adapter.scheduling)
+                  ? <LazyInsights data={insightsData} />
+                  : <p role="status">{restoring || (rich && !storageWarning) ? "Verifying local records…" :
+                    <>Insights are unavailable until storage is ready. <a href="#/today">Review storage</a></>}</p>}
+            </Suspense>
+          </DynamicImportBoundary>
+        </>
+      ) : !isTaskView ? (
         <section className="view-placeholder" aria-labelledby="placeholder-title">
           <span aria-hidden="true">✦</span><p className="eyebrow">Planned workspace</p>
           <h2 id="placeholder-title">{pageTitle} is coming next</h2>

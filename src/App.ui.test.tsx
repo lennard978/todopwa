@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
 import { CUTOVER_STATE_KEY } from "./cutover/storage-mode";
+import type { TaskListener } from "./cutover/indexeddb-task-adapter";
 import type { ProductionStorageRuntime } from "./production-storage";
 import { THEME_STORAGE_KEY } from "./theme";
+import { emptyWorkspaces } from "./workspaces";
 
 interface MediaHarness {
   matches: boolean;
@@ -54,13 +56,13 @@ test("system theme responds to operating-system changes", () => {
 test("hash navigation renders honest placeholders and active state", () => {
   render(<App />);
   act(() => {
-    window.location.hash = "#/insights";
+    window.location.hash = "#/settings";
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 
-  expect(screen.getByRole("heading", { level: 1, name: "Insights" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Insights is coming next" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Settings is coming next" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByRole("link", { name: "Return to Today" })).toHaveAttribute("href", "#/today");
 });
 
@@ -188,4 +190,49 @@ test.each([
   else expect(task).not.toBeChecked();
   expect(screen.getByText(status === "completed" ? "0 items left" : "1 item left")).toBeInTheDocument();
   if (operation === "create") expect(input).toHaveValue("Unsaved IndexedDB task");
+});
+
+test("legacy Insights shows only current status and never loads the IndexedDB runtime", async () => {
+  window.location.hash = "#/insights";
+  window.localStorage.setItem("items", JSON.stringify([{ id: "done", title: "Saved task", checked: true }]));
+  const loadRuntime = vi.fn();
+  render(<App loadRuntime={loadRuntime} />);
+  expect(await screen.findByRole("heading", { name: "Current task overview" })).toBeVisible();
+  expect(screen.getByText("100%")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Completion trend" })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
+  expect(loadRuntime).not.toHaveBeenCalled();
+  expect(screen.getByRole("link", { name: "Todo Make space for progress" })).toHaveAttribute("href", "#/dashboard");
+});
+
+test("Insights stays reactive to authoritative snapshots without remote data requests", async () => {
+  window.location.hash = "#/insights";
+  const storage = window.localStorage;
+  storage.setItem(CUTOVER_STATE_KEY, JSON.stringify({ version: 1, phase: "indexeddb-active",
+    fingerprint: "a".repeat(64), message: null, activationVerified: true }));
+  const now = new Date().toISOString();
+  const entry = { id: "stored", title: "Stored task", status: "active", priority: 0, order: 0, revision: 0,
+    notes: null, projectId: null, listId: null, categoryId: null, createdAt: now, updatedAt: now, dueAt: null,
+    completedAt: null, deletedAt: null, deletionBatchId: null } as const;
+  let publish: TaskListener = () => undefined;
+  const runtime = {
+    stateStorage: storage,
+    verifyActivation: vi.fn().mockResolvedValue({ valid: true }),
+    adapter: { observe: vi.fn((next, _error, tags, subtasks, workspaces) => {
+      publish = next;
+      next([entry]);
+      tags({ tags: [], links: [] });
+      subtasks([]);
+      workspaces(emptyWorkspaces);
+      return () => undefined;
+    }) },
+  } as unknown as ProductionStorageRuntime;
+  const fetchSpy = vi.spyOn(window, "fetch").mockRejectedValue(new Error("Offline"));
+  render(<App runtime={runtime} />);
+  expect(await screen.findByText("0%")).toBeVisible();
+  act(() => publish([{ ...entry, status: "completed", completedAt: now }]));
+  expect(screen.getByText("100%")).toBeVisible();
+  act(() => publish([entry]));
+  expect(screen.getByText("0%")).toBeVisible();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });

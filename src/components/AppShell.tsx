@@ -30,9 +30,9 @@ export function AppShell({ active, title, theme, onThemeChange, organization, on
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <aside className="sidebar" aria-label="Application sidebar">
-        <a className="brand" href="#/dashboard" aria-label="TODOPWA home">
+        <a className="brand" href="#/dashboard">
           <span className="brand-mark" aria-hidden="true">T</span>
-          <span><strong>Todo</strong><small>Make space for progress</small></span>
+          <span><strong>Todo</strong>{" "}<small>Make space for progress</small></span>
         </a>
         <nav className="primary-nav" aria-label="Primary navigation">
           {destinations.map(([id, label]) => (

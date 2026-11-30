@@ -2,7 +2,8 @@ import { Component, type ReactNode } from "react";
 
 interface DynamicImportBoundaryProps {
   children: ReactNode;
-  onError: (error: Error) => void;
+  onError?: (error: Error) => void;
+  fallback?: string;
 }
 
 interface DynamicImportBoundaryState {
@@ -20,7 +21,7 @@ export class DynamicImportBoundary extends Component<
   }
 
   componentDidCatch(error: Error): void {
-    this.props.onError(error);
+    this.props.onError?.(error);
   }
 
   render(): ReactNode {
@@ -30,7 +31,7 @@ export class DynamicImportBoundary extends Component<
           role="alert"
           className="notice notice-error"
         >
-          Storage controls could not be loaded. No storage mode was activated. Reload before retrying.
+          {this.props.fallback ?? "Storage controls could not be loaded. No storage mode was activated. Reload before retrying."}
         </p>
       );
     }
