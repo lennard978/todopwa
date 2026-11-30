@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { ThemePreference } from "../theme";
 
 export const destinations = [
@@ -13,7 +13,7 @@ interface AppShellProps {
   title: string;
   theme: ThemePreference;
   onThemeChange: (value: ThemePreference) => void;
-  organization?: ReactNode;
+  organization?: (onNavigate?: () => void) => ReactNode;
   onSearch?: (() => void) | undefined;
   children: ReactNode;
 }
@@ -26,10 +26,28 @@ const mobilePrimary = new Set<Destination>(["dashboard", "today", "inbox", "proj
 
 export function AppShell({ active, title, theme, onThemeChange, organization, onSearch, children }: AppShellProps): ReactElement {
   const [moreOpen, setMoreOpen] = useState(false);
+  const more = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  useEffect(() => { document.title = `TODOPWA · ${title}`; }, [title]);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !(event.target instanceof Node) || !sidebar.current?.contains(event.target)) return;
+      event.preventDefault();
+      setMoreOpen(false);
+      more.current?.focus();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [moreOpen]);
+  const navigateFromMore = () => {
+    setMoreOpen(false);
+    document.getElementById("main-content")?.focus();
+  };
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
-      <aside className="sidebar" aria-label="Application sidebar">
+      <aside ref={sidebar} className="sidebar" aria-label="Application sidebar">
         <a className="brand" href="#/dashboard">
           <span className="brand-mark" aria-hidden="true">T</span>
           <span><strong>Todo</strong>{" "}<small>Make space for progress</small></span>
@@ -40,15 +58,18 @@ export function AppShell({ active, title, theme, onThemeChange, organization, on
               <span aria-hidden="true">{glyphs[id]}</span><span>{label}</span>
             </a>
           ))}
-          <button type="button" className="mobile-more" aria-expanded={moreOpen} aria-controls="mobile-overflow" onClick={() => setMoreOpen((open) => !open)}>
+          <button ref={more} type="button" className="mobile-more" aria-expanded={moreOpen}
+            aria-controls={moreOpen ? "mobile-overflow" : undefined}
+            data-current={!mobilePrimary.has(active) ? "true" : undefined} onClick={() => setMoreOpen((open) => !open)}>
             <span aria-hidden="true">•••</span><span>More</span>
           </button>
         </nav>
-        {organization}
+        {organization?.()}
         {moreOpen && (
           <nav id="mobile-overflow" className="mobile-overflow" aria-label="More navigation">
             {destinations.filter(([id]) => !mobilePrimary.has(id)).map(([id, label]) => <a key={id} href={`#/${id}`}
-              aria-current={active === id ? "page" : undefined} onClick={() => setMoreOpen(false)}>{label}</a>)}
+              aria-current={active === id ? "page" : undefined} onClick={navigateFromMore}>{label}</a>)}
+            {organization?.(navigateFromMore)}
           </nav>
         )}
         <div className="sidebar-note"><span aria-hidden="true">✦</span><p><strong>Local by design</strong><br />Your tasks stay on this device.</p></div>

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Task } from "../data/models";
 import { calendarDays, monthOffset, shiftDay, utcDay, weekStart } from "../scheduling";
 import { validDateOnly } from "../task-details";
@@ -16,11 +16,14 @@ export default function Calendar({ selected, today, onDay, tasks, workspaces, pr
 }) {
   const [mode, setMode] = useState<"month" | "week">("month");
   const grid = useRef<HTMLDivElement>(null);
-  const counts = new Map<string, number>();
-  for (const task of tasks) {
-    const day = task.dueAt?.slice(0, 10);
-    if (day) counts.set(day, (counts.get(day) ?? 0) + 1);
-  }
+  const counts = useMemo(() => {
+    const result = new Map<string, number>();
+    for (const task of tasks) {
+      const day = task.dueAt?.slice(0, 10);
+      if (day) result.set(day, (result.get(day) ?? 0) + 1);
+    }
+    return result;
+  }, [tasks]);
   const days = calendarDays(selected, mode);
   const currentDate = new Date(utcDay(selected));
   const title = mode === "month" ? monthDate.format(currentDate) :
@@ -70,12 +73,14 @@ export default function Calendar({ selected, today, onDay, tasks, workspaces, pr
       {days.map((day) => {
         if (!validDateOnly(day)) return <span key={day} />;
         const count = counts.get(day) ?? 0;
+        const dayNumber = Number(day.slice(8));
+        const dateLabel = fullDate.format(new Date(utcDay(day)));
         return <button type="button" key={day} data-day={day} tabIndex={day === selected ? 0 : -1}
           aria-pressed={day === selected} aria-current={day === today ? "date" : undefined}
-          aria-label={`${fullDate.format(new Date(utcDay(day)))}, ${count} ${count === 1 ? "task" : "tasks"}`}
           className={`calendar-day${mode === "month" && day.slice(0, 7) !== selected.slice(0, 7) ? " calendar-other-month" : ""}`}
           onKeyDown={(event) => onKey(event, day)} onClick={() => onDay(day)}>
-          <span>{Number(day.slice(8))}</span>{count > 0 && <span className="calendar-count" aria-hidden="true">{count}</span>}
+          <span>{dayNumber}</span>{" "}{count > 0 && <><span className="calendar-count">{count}</span>{" "}</>}
+          <span className="sr-only">{`${count === 0 ? "no tasks" : count === 1 ? "task" : "tasks"} · ${dateLabel}`}</span>
         </button>;
       })}
     </div>

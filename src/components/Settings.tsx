@@ -19,7 +19,15 @@ const summaries: Record<string, string> = { tasks: "Tasks", subtasks: "Subtasks"
   taskOccurrences: "Occurrences", reminders: "Reminders", reminderDeliveries: "Reminder delivery records",
   activityEvents: "Activity records", preferences: "Preferences", deletionBatches: "Deletion batches" };
 const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const readableError = (error: unknown) => error instanceof Error ? error.message : "The operation could not be completed.";
+function readableError(error: unknown): string {
+  if (!(error instanceof Error)) return "The operation could not be completed.";
+  if (error.name === "ZodError") return "The backup contains a record that does not match the supported format.";
+  if (error.name === "QuotaExceededError") return "Browser storage is full. Free up space before trying again.";
+  if (["AbortError", "UnknownError", "InvalidStateError", "TransactionInactiveError"].includes(error.name)) {
+    return "The browser could not finish the storage operation. Try again after the storage status has settled.";
+  }
+  return error.message;
+}
 
 function download(contents: string, kind: "json" | "csv", now: Date) {
   const url = URL.createObjectURL(new Blob([contents], { type: kind === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8" }));
@@ -188,9 +196,18 @@ export default function Settings({ mode, theme, onTheme, onSnapshot, onRestore, 
     <Durability />
     <section className="dashboard-panel settings-panel" aria-labelledby="settings-privacy">
       <h2 id="settings-privacy">Privacy and application</h2>
-      <p>Checkpoint 12 · Backup format 1</p>
+      <p>Checkpoint 13 · Backup format 1</p>
       <p>Task data stays in this browser. To transfer a workspace, export JSON, move the file yourself, and inspect and restore it on the destination device.</p>
       <p>Reminders work while Todo is open. Browser notification permission is device-specific. Delivery while the app is closed is unavailable.</p>
+    </section>
+    <section className="dashboard-panel settings-panel" aria-labelledby="settings-install">
+      <h2 id="settings-install">Install TODOPWA</h2>
+      <ul className="install-options">
+        <li><strong>Desktop</strong> — use the browser’s install option when available.</li>
+        <li><strong>Android Chrome</strong> — open the browser menu and choose the install or home-screen option.</li>
+        <li><strong>iPhone Safari</strong> — use Share, choose Add to Home Screen, and enable Open as Web App when offered.</li>
+      </ul>
+      <p>Open the app online once and wait for its offline files. Then check that it opens with the network disabled.</p>
     </section>
   </div>;
 }

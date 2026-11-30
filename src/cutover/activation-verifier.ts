@@ -58,11 +58,13 @@ export async function verifyActivationEvidence(
     }
     const expectedIds = new Set(committed.provenance.map(({ taskId }) => taskId));
     const verifiedIds = verification.value.verifiedTaskIds;
-    if (verifiedIds.some((id) => typeof id !== "string" || !expectedIds.has(id)) || verifiedIds.length !== expectedIds.size) {
+    if (verifiedIds.some((id) => typeof id !== "string" || !expectedIds.has(id)) ||
+        verifiedIds.length !== expectedIds.size || new Set(verifiedIds).size !== expectedIds.size) {
       return invalid("Verified imported task IDs do not match migration provenance.");
     }
-    for (const item of committed.provenance) {
-      const task = await database.tasks.get(item.taskId);
+    const tasks = await database.tasks.bulkGet(committed.provenance.map(({ taskId }) => taskId));
+    for (const [index, item] of committed.provenance.entries()) {
+      const task = tasks[index];
       if (!task || task.revision < item.importedRevision) return invalid(`Imported task evidence is missing or stale for ${item.taskId}.`);
       if (task.revision === item.importedRevision &&
         (task.title !== item.title || (task.status === "completed") !== item.checked)) {

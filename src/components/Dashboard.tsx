@@ -98,11 +98,13 @@ export function GlobalSearch({ index, workspaces, onTask, onCategory, onClose }:
     ...workspaces.categories.map((item) => ({ ...item, kind: "category" as const })),
   ].filter((item) => matches(searchText(item.name)));
   return <dialog className="task-editor global-search" ref={dialog} aria-labelledby={id}
+    onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }}
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <header><h2 id={id}>Global search</h2><button className="secondary-button" type="button" onClick={onClose}>Close</button></header>
     <label className="global-search-field">Search tasks and workspaces<input ref={input} type="search" value={query}
       onChange={(event) => setQuery(event.target.value)} /></label>
-    <p role="status">{terms.length ? `${tasks.length + items.length} matches${tasks.length > 30 || items.length > 30 ? ". Refine your search to see more." : ""}` :
+    <p role="status">{terms.length ? tasks.length + items.length === 0 ? "No matches. Try a shorter search or a different name." :
+      `${tasks.length + items.length} matches${tasks.length > 30 || items.length > 30 ? ". Refine your search to see more." : ""}` :
       "Enter a task or workspace name."}</p>
     {tasks.length > 0 && <section><h3>Tasks</h3>{tasks.slice(0, 30).map((entry) =>
       <button key={entry.item.id} className="secondary-button" type="button" onClick={() => onTask(entry)}>{entry.item.title}</button>)}</section>}

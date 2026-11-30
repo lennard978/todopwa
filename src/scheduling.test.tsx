@@ -43,3 +43,13 @@ test("calendar exposes selected date, view switches, keyboard navigation and tod
   fireEvent.click(screen.getByRole("button", { name: "Today" }));
   expect(choose).toHaveBeenLastCalledWith("2028-02-15");
 });
+
+test("a calendar cell with tasks includes both visible numerals in its accessible name", () => {
+  const timestamp = "2028-02-29T00:00:00.000Z";
+  render(<Calendar selected="2028-02-29" today="2028-02-29" onDay={vi.fn()} workspaces={emptyWorkspaces}
+    projectId="" listId="" onProject={vi.fn()} onList={vi.fn()}
+    tasks={[{ id: "dated", title: "Leap day task", notes: null, status: "active", priority: 0, projectId: null,
+      listId: null, categoryId: null, order: 0, dueAt: timestamp, completedAt: null, createdAt: timestamp,
+      updatedAt: timestamp, deletedAt: null, deletionBatchId: null, revision: 0 }]} />);
+  expect(screen.getByRole("button", { name: /29 1 task.*February 29, 2028/ })).toHaveAttribute("aria-current", "date");
+});

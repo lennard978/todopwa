@@ -3,17 +3,12 @@ import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 export const PRODUCTION_BASE = "/todopwa/";
-
-export const pwaOptions = {
-  strategies: "injectManifest",
-  srcDir: "src",
-  filename: "service-worker.ts",
-  registerType: "prompt",
-  injectRegister: null,
-  includeAssets: ["favicon.ico", "logo192.png", "logo512.png"],
-  manifest: {
-    short_name: "Todo App",
-    name: "Sipmle Todo App",
+export const manifest = {
+    id: PRODUCTION_BASE,
+    lang: "en",
+    short_name: "Todo",
+    name: "TODOPWA",
+    description: "A private, offline-first productivity workspace.",
     icons: [
       {
         src: "favicon.ico",
@@ -29,16 +24,33 @@ export const pwaOptions = {
         src: "logo512.png",
         type: "image/png",
         sizes: "512x512",
+        purpose: "any maskable",
       },
     ],
     start_url: PRODUCTION_BASE,
     scope: PRODUCTION_BASE,
     display: "standalone",
-    theme_color: "#000000",
+    theme_color: "#c2410c",
     background_color: "#ffffff",
+};
+
+const compatibilityManifest = () => ({
+  name: "todopwa-compatibility-manifest",
+  generateBundle() {
+    this.emitFile({ type: "asset", fileName: "manifest.json", source: JSON.stringify(manifest) });
   },
+});
+
+export const pwaOptions = {
+  strategies: "injectManifest",
+  srcDir: "src",
+  filename: "service-worker.ts",
+  registerType: "prompt",
+  injectRegister: null,
+  includeAssets: ["favicon.ico", "logo192.png", "logo512.png"],
+  manifest,
   injectManifest: {
-    globPatterns: ["**/*.{js,css,html,ico,png,jpg,webmanifest}"],
+    globPatterns: ["**/*.{js,css,html,ico,png,jpg,webmanifest}", "manifest.json"],
   },
   devOptions: {
     enabled: false,
@@ -47,7 +59,7 @@ export const pwaOptions = {
 
 export const createViteConfig = ({ command, isPreview = false }) => ({
   base: command === "build" || isPreview ? PRODUCTION_BASE : "/",
-  plugins: [react(), VitePWA(pwaOptions)],
+  plugins: [react(), compatibilityManifest(), VitePWA(pwaOptions)],
   build: {
     outDir: "dist",
   },

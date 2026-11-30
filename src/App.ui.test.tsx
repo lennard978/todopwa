@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
 import { CUTOVER_STATE_KEY } from "./cutover/storage-mode";
 import type { TaskListener } from "./cutover/indexeddb-task-adapter";
@@ -62,6 +62,7 @@ test("hash navigation renders Settings and its active state", async () => {
 
   expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
   expect(await screen.findByRole("heading", { name: "Backup and restore" })).toBeVisible();
+  expect(document.title).toBe("TODOPWA · Settings");
   expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByRole("link", { name: "Review the optional storage upgrade" })).toHaveAttribute("href", "#/today");
 });
@@ -72,6 +73,34 @@ test("mobile overflow navigation is keyboard-accessible", () => {
   fireEvent.click(more);
   expect(more).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("navigation", { name: "More navigation" })).toBeInTheDocument();
+});
+
+test("mobile overflow returns keyboard focus on Escape and moves focus to content after navigation", async () => {
+  render(<App />);
+  const more = screen.getByRole("button", { name: "More" });
+  fireEvent.click(more);
+  const navigation = screen.getByRole("navigation", { name: "More navigation" });
+  fireEvent.keyDown(navigation, { key: "Escape" });
+  expect(more).toHaveFocus();
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(more);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "More navigation" })).getByRole("link", { name: "Calendar" }));
+  expect(await screen.findByRole("heading", { name: "Calendar", level: 1 })).toBeVisible();
+  expect(screen.getByRole("main")).toHaveFocus();
+  expect(more).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Escape closes global search from a populated field and restores focus", () => {
+  render(<App />);
+  const opener = screen.getByRole("button", { name: "Global search" });
+  opener.focus();
+  fireEvent.click(opener);
+  const search = screen.getByRole("searchbox", { name: "Search tasks and workspaces" });
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.getByText(/No matches/)).toBeVisible();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Global search" })).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
 });
 
 test("legacy Calendar offers an explicit upgrade without initializing IndexedDB", () => {

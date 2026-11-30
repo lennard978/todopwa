@@ -636,15 +636,16 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     (!task.projectId || !archived.has(task.projectId)) && (!calendarProject || task.projectId === calendarProject) &&
     (!calendarList || task.listId === (calendarList === "inbox" ? null : calendarList))) : [],
   [archived, calendarList, calendarProject, destination, projectedSchedule.rows]);
-  const scopedItems = useMemo(() => (destination === "calendar" ? calendarTasks : projectedSchedule.rows).filter((task) =>
+  const taskDestination = destination !== "insights" && destination !== "settings";
+  const scopedItems = useMemo(() => taskDestination ? (destination === "calendar" ? calendarTasks : projectedSchedule.rows).filter((task) =>
     (destination !== "calendar" || dueDate(task) === calendarDay) && inTaskScope(task, scope, archived) &&
-    (segment !== "active" || (task.status === "active" && (!task.projectId || !archived.has(task.projectId))))),
-    [projectedSchedule.rows, calendarTasks, calendarDay, destination, scope, archived, segment]);
+    (segment !== "active" || (task.status === "active" && (!task.projectId || !archived.has(task.projectId))))) : [],
+    [taskDestination, projectedSchedule.rows, calendarTasks, calendarDay, destination, scope, archived, segment]);
   const indexedListItems = useMemo(() => scopedItems.map(({ id, status, title }) =>
     ({ id, checked: status === "completed", title })), [scopedItems]);
   const editable = !!navigator.locks && !restoring && (mode.phase === "legacy" || rich);
-  const legacyVisible = useMemo(() => legacyItems.filter((task) => destination === "completed" ? task.checked :
-    segment !== "active" || !task.checked), [legacyItems, destination, segment]);
+  const legacyVisible = useMemo(() => taskDestination ? legacyItems.filter((task) => destination === "completed" ? task.checked :
+    segment !== "active" || !task.checked) : [], [legacyItems, destination, segment, taskDestination]);
   const visibleItems = rich ? indexedListItems : legacyVisible;
   const allowedFilters = useMemo(() => rich ? { ...filters, category: filters.category === "none" ||
     workspaces.categories.some(({ id }) => id === filters.category) ? filters.category : "" } :
@@ -656,8 +657,9 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const filteredView = hasFilters(allowedFilters) || searchTerms(query).length > 0;
   const allTaskActions = !segment || segment === "all";
   const dashboardPreview = destination === "dashboard" && !segment && !filteredView && visibleItems.length > 40;
-  const scopedSchedule = scopedItems.some(({ id }) => projectedSchedule.projected.has(id)) ||
-    indexedItems.some((task) => projectedSchedule.rules.has(task.id) && inTaskScope(task, scope, archived));
+  const scopedSchedule = useMemo(() => taskDestination && (scopedItems.some(({ id }) => projectedSchedule.projected.has(id)) ||
+    indexedItems.some((task) => projectedSchedule.rules.has(task.id) && inTaskScope(task, scope, archived))),
+    [taskDestination, scopedItems, projectedSchedule, indexedItems, scope, archived]);
   const canMove = !scopedSchedule && destination !== "calendar" && !dashboardPreview && !filteredView && sort === "manual" && scope?.kind !== "project" && !smart &&
     allTaskActions && destination !== "completed";
   const displayDetails = useMemo(() => {
@@ -997,11 +999,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         row.occurrenceId === (editorOccurrence?.id ?? null))}
       disabled={disabled} onAction={performSchedule} onBusy={onBusy} />
     </Suspense> : undefined;
-  const navigation = rich && <details className="workspace-nav"><summary>Project lists</summary>
+  const navigation = (onNavigate?: () => void) => rich && <details className="workspace-nav"><summary>Project lists</summary>
     <ul>{workspaces.projects.filter(({ archivedAt }) => !archivedAt).map((item) => <li key={item.id}>
-      <a href={workspaceHref("project", item.id)} aria-current={selectionId === item.id ? "page" : undefined}>{item.name}</a>
+      <a href={workspaceHref("project", item.id)} onClick={onNavigate} aria-current={selectionId === item.id ? "page" : undefined}>{item.name}</a>
       <ul>{workspaces.lists.filter(({ projectId }) => projectId === item.id).map((entry) => <li key={entry.id}>
-        <a href={workspaceHref("list", entry.id)} aria-current={selectionId === entry.id ? "page" : undefined}>{entry.name}</a>
+        <a href={workspaceHref("list", entry.id)} onClick={onNavigate} aria-current={selectionId === entry.id ? "page" : undefined}>{entry.name}</a>
       </li>)}</ul>
     </li>)}</ul>
   </details>;
@@ -1106,7 +1108,9 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
                 <label htmlFor="new-task" className="sr-only">Add a task</label>
                 <span aria-hidden="true">＋</span>
                 <input id="new-task" type="text" name="text" placeholder="Enter your tasks" autoComplete="off" value={text} onChange={(event: ChangeEvent<HTMLInputElement>) => setText(event.target.value)} />
-                <button type="submit" className="primary-button" disabled={!text.trim()}>Add task</button>
+                <button type="submit" className="primary-button" disabled={!text.trim()}>
+                  <span className="quick-add-label">Add task</span><span className="quick-add-icon" aria-hidden="true">+</span>
+                </button>
               </form>}
               {allowDetails && <button type="button" className="secondary-button detailed-add" onClick={() => openEditor(null)}>Add task with details</button>}
               <TaskViewControls query={query} onQuery={setQuery} filters={allowedFilters} onFilters={setFilters}

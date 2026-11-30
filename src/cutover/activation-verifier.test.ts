@@ -90,6 +90,15 @@ describe("activation evidence verification", () => {
     await expect(verify()).resolves.toMatchObject({ valid: false, message: expect.stringContaining("verification metadata") });
   });
 
+  it("rejects duplicate verification IDs even when the reported count matches", async () => {
+    const verification = await database.applicationMetadata.where("key").equals(metadataKey("verification")).first();
+    if (!verification || !verification.value || typeof verification.value !== "object") throw new Error("Verification missing.");
+    await database.applicationMetadata.update(verification.id, {
+      value: { ...verification.value, verifiedTaskIds: ["active", "active"] },
+    });
+    await expect(verify()).resolves.toMatchObject({ valid: false, message: expect.stringContaining("task IDs") });
+  });
+
   it("rejects inconsistent provenance metadata", async () => {
     const provenance = await database.applicationMetadata.where("key").equals(metadataKey("provenance")).first();
     if (!provenance) throw new Error("Provenance missing.");
