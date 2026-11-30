@@ -53,7 +53,7 @@ test("system theme responds to operating-system changes", () => {
   expect(document.documentElement).toHaveAttribute("data-theme", "dark");
 });
 
-test("hash navigation renders honest placeholders and active state", () => {
+test("hash navigation renders Settings and its active state", async () => {
   render(<App />);
   act(() => {
     window.location.hash = "#/settings";
@@ -61,9 +61,9 @@ test("hash navigation renders honest placeholders and active state", () => {
   });
 
   expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Settings is coming next" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Backup and restore" })).toBeVisible();
   expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Return to Today" })).toHaveAttribute("href", "#/today");
+  expect(screen.getByRole("link", { name: "Review the optional storage upgrade" })).toHaveAttribute("href", "#/today");
 });
 
 test("mobile overflow navigation is keyboard-accessible", () => {

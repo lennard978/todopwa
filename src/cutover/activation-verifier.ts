@@ -1,3 +1,4 @@
+import Dexie from "dexie";
 import { openTodoDatabase, type TodoDatabase } from "../data/database";
 import { LEGACY_MIGRATION_ID, readCommittedMigrationState, sha256Fingerprint, type MigrationProvenance } from "../data/migration";
 import type { TodoRepositories } from "../data/repositories";
@@ -30,7 +31,7 @@ export async function verifyActivationEvidence(
 ): Promise<ActivationVerification> {
   const { database, repositories } = dependencies;
   try {
-    await openTodoDatabase(database);
+    if (Dexie.currentTransaction?.db !== database) await openTodoDatabase(database);
     const committed = await readCommittedMigrationState(database);
     if (!committed) return invalid("The committed legacy migration marker is missing.");
     if (committed.fingerprint !== fingerprint) return invalid("Activation fingerprint does not match the committed migration.");
@@ -44,7 +45,7 @@ export async function verifyActivationEvidence(
     const provenance = metadata.find((item) => item.key === key("provenance") && item.deletedAt === null);
     if (!source || !isRecord(source.value)) return invalid("The preserved legacy source snapshot is missing.");
     if (typeof source.value.raw !== "string" || source.value.fingerprint !== fingerprint ||
-      (await sha256Fingerprint(source.value.raw, dependencies.crypto ?? crypto)) !== fingerprint) {
+      (await Dexie.waitFor(sha256Fingerprint(source.value.raw, dependencies.crypto ?? crypto))) !== fingerprint) {
       return invalid("The preserved legacy source snapshot fingerprint is invalid.");
     }
     if (!verification || !isRecord(verification.value)) return invalid("Migration verification metadata is missing.");

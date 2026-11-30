@@ -1,8 +1,10 @@
 import { openTodoDatabase, type TodoDatabase } from "./database";
 import { StorageConflictError, StorageError, toStorageError } from "./errors";
+import { sha256Fingerprint } from "./fingerprint";
 import type { ApplicationMetadata, MigrationRecord, Task } from "./models";
 import type { TodoRepositories } from "./repositories";
 
+export { sha256Fingerprint } from "./fingerprint";
 export const LEGACY_MIGRATION_ID = "legacy-local-storage-items-v1";
 export const LEGACY_STORAGE_KEY = "items";
 
@@ -130,17 +132,6 @@ export interface CommittedMigrationState {
 }
 
 const allowedLegacyKeys = new Set(["id", "checked", "title"]);
-
-export async function sha256Fingerprint(
-  source: string,
-  cryptoProvider: Pick<Crypto, "subtle"> = crypto
-): Promise<string> {
-  const bytes = new TextEncoder().encode(source);
-  const digest = await cryptoProvider.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
 
 export async function analyzeLegacySource(
   raw: string,

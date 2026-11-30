@@ -4,6 +4,7 @@ import { LegacyMigrationController } from "./data/migration-controller";
 import { createTodoRepositories } from "./data/repositories";
 import { verifyActivationEvidence } from "./cutover/activation-verifier";
 import { IndexedDbTaskAdapter } from "./cutover/indexeddb-task-adapter";
+import type { BackupStore } from "./data/backup-store";
 import type {
   ActivationEvidenceVerifier,
   CutoverStateStorage,
@@ -14,6 +15,7 @@ export interface ProductionStorageRuntime {
   adapter: IndexedDbTaskAdapter;
   stateStorage: CutoverStateStorage;
   verifyActivation: ActivationEvidenceVerifier;
+  backup?: () => Promise<BackupStore>;
 }
 
 export function createProductionStorageRuntime(
@@ -31,6 +33,7 @@ export function createProductionStorageRuntime(
     controller,
     adapter: new IndexedDbTaskAdapter(database, repositories),
     stateStorage: storage,
+    backup: async () => new (await import("./data/backup-store")).BackupStore(database),
     verifyActivation: (fingerprint) =>
       verifyActivationEvidence(fingerprint, { database, repositories }),
   };

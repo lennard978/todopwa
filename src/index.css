@@ -278,3 +278,14 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .insights-bars meter::-moz-meter-bar { background: var(--accent-action); }
 .insights-panel progress { max-width: 100%; accent-color: var(--accent-action); }
 .insights-breakdown li { padding: .35rem 0; border-bottom: 1px solid var(--border); }
+
+.settings-view { display: grid; gap: .75rem; }
+.settings-panel { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.settings-panel h2 { margin-top: 0; }
+.settings-panel > label { display: grid; gap: .35rem; max-width: 100%; width: fit-content; margin-block: .85rem; font-weight: 650; }
+.settings-panel select, .settings-panel input[type=file] {
+  min-width: 0; max-width: 100%; min-height: 44px; color: var(--text); background: var(--surface);
+}
+.settings-dialog { overflow-wrap: anywhere; }
+.settings-dialog label { display: flex; align-items: flex-start; gap: .5rem; padding-block: .5rem; }
+.settings-dialog input[type=checkbox] { flex: 0 0 auto; margin-top: .2rem; }

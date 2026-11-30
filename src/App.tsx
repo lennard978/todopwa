@@ -9,6 +9,7 @@ import type { SubtaskAction } from "./components/Subtasks";
 import { TaskViewControls } from "./components/TaskViewControls";
 import { WorkspacePanel } from "./components/Workspaces";
 import type { ScheduleAction } from "./data/scheduling-repository";
+import type { Backup, BackupPayload } from "./data/backup-format";
 import { calendarDays, DISABLED_SCHEDULE, emptyScheduling, monthStart, projectSchedule, shiftDay } from "./scheduling";
 import { Dashboard, GlobalSearch } from "./components/Dashboard";
 import { addDays, dashboardStats, dueDate, smartGroup, useLocalDay, type SmartScope } from "./smart-views";
@@ -26,9 +27,11 @@ import type { ProductionStorageRuntime } from "./production-storage";
 import { isUpdateReady, setUpdateBlocked, subscribeToUpdate } from "./serviceWorkerUpdateGuard";
 import { isTaskArray, type Task } from "./types";
 import { useTheme } from "./theme";
+import { respondToRestoreCheck, verifyRestoreClients } from "./restore-clients";
 import { emptyWorkspaces, inTaskScope, projectCounts, workspaceHref, type Assignment, type TaskScope, type WorkspaceAction, type Workspaces } from "./workspaces";
 
 const STORAGE_KEY = "items";
+const LEGACY_RESTORE_EPOCH_KEY = "todopwa:legacy-workspace-generation:v1";
 type EditSnapshot = {
   task: Task;
   creating: boolean;
@@ -41,6 +44,7 @@ type EditSnapshot = {
   revision: number | null;
   authority: string | null;
   generation: number;
+  workspaceEpoch: string;
 };
 const LazyStorageMigrationPanel = lazy(() =>
   import("./components/StorageMigrationPanel").then((module) => ({
@@ -48,6 +52,7 @@ const LazyStorageMigrationPanel = lazy(() =>
   }))
 );
 const LazyInsights = lazy(() => import("./components/Insights"));
+const LazySettings = lazy(() => import("./components/Settings"));
 const LazyLegacyInsights = lazy(() => import("./components/Insights").then((module) => ({ default: module.LegacyInsights })));
 const LazyCalendar = lazy(() => import("./components/Calendar"));
 const LazyDueReminders = lazy(() => import("./components/DueReminders").then((module) => ({ default: module.DueReminders })));
@@ -108,6 +113,10 @@ const readDestination = () => {
 };
 
 const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement => {
+  useEffect(() => {
+    navigator.serviceWorker?.addEventListener("message", respondToRestoreCheck);
+    return () => navigator.serviceWorker?.removeEventListener("message", respondToRestoreCheck);
+  }, []);
   const stateStorage = suppliedRuntime?.stateStorage ?? window.localStorage;
   const [runtime, setRuntime] = useState<ProductionStorageRuntime | null>(suppliedRuntime ?? null);
   const runtimeRef = useRef<ProductionStorageRuntime | null>(suppliedRuntime ?? null);
@@ -130,6 +139,11 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const [text, setText] = useState("");
   const [storedState] = useState(loadStoredItems);
   const [legacyItems, setLegacyItems] = useState(() => storedState.items);
+  const [legacyEpoch, setLegacyEpoch] = useState(() => {
+    try { return window.localStorage.getItem(LEGACY_RESTORE_EPOCH_KEY) ?? ""; }
+    catch { return ""; }
+  });
+  const [workspaceEpoch, setWorkspaceEpoch] = useState("");
   const [indexedItems, setIndexedItems] = useState<IndexedTask[]>([]);
   const [observedWorkspaces, setWorkspaces] = useState<Workspaces | null>(null);
   const workspaces = observedWorkspaces ?? emptyWorkspaces;
@@ -302,6 +316,10 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         const stored = loadStoredItems();
         if (stored.canPersist) setLegacyItems(stored.items);
       }
+      if (event.key === LEGACY_RESTORE_EPOCH_KEY || event.key === null) {
+        try { setLegacyEpoch(window.localStorage.getItem(LEGACY_RESTORE_EPOCH_KEY) ?? ""); }
+        catch { setStorageWarning("Legacy workspace generation could not be read."); }
+      }
     };
     window.addEventListener("storage", handleStorage);
     return () => {
@@ -325,7 +343,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     if (mode.phase !== "indexeddb-active" || restoring || !runtime) return;
     return runtime.adapter.observe(setIndexedItems, (error) => {
       setStorageWarning(`IndexedDB update failed: ${error.message}`);
-    }, setTagSnapshot, setSubtasks, setWorkspaces);
+    }, setTagSnapshot, setSubtasks, setWorkspaces, setWorkspaceEpoch);
   }, [mode.phase, restoring, runtime]);
 
   useEffect(() => { submissionPending.current = false; }, [text]);
@@ -364,11 +382,58 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   };
 
   const coordinated = async <T,>(operation: () => T | Promise<T>): Promise<T> => {
-    const result = await withStorageAuthority(navigator.locks, operation);
+    const result = await withStorageAuthority(navigator.locks, async () => {
+      if (mode.phase === "indexeddb-active" && runtime?.adapter.workspaceEpoch &&
+          await runtime.adapter.workspaceEpoch() !== workspaceEpoch) throw new Error("The workspace was replaced. Review the current workspace before retrying.");
+      if (mode.phase === "legacy" && (window.localStorage.getItem(LEGACY_RESTORE_EPOCH_KEY) ?? "") !== legacyEpoch) {
+        throw new Error("The legacy workspace was replaced. Review the current tasks before retrying.");
+      }
+      return operation();
+    });
     if (result.status === "completed") return result.value;
     if (result.status === "failed") throw result.error;
     throw new Error(result.status === "busy" ? "Task storage is busy in another tab. Try again after it finishes." : "This browser cannot coordinate task storage. Changes are disabled.");
   };
+
+  const backupSnapshot = () => coordinated(async (): Promise<{ payload: BackupPayload; token: string }> => {
+    const verified = await restoreStorageMode(stateStorage, runtime?.verifyActivation ?? (async () => ({ valid: false, message: "Storage runtime unavailable." })));
+    if (verified.phase !== mode.phase || verified.fingerprint !== mode.fingerprint) throw new Error("Storage authority changed. Review Settings before retrying.");
+    if (verified.phase === "legacy") {
+      const source = loadStoredItems();
+      if (!source.canPersist) throw new Error("Legacy tasks could not be read safely.");
+      return { payload: { mode: "legacy", data: source.items },
+        token: JSON.stringify([legacyEpoch, window.localStorage.getItem(STORAGE_KEY)]) };
+    }
+    if (verified.phase !== "indexeddb-active" || !runtime?.backup) throw new Error("Verified IndexedDB storage is unavailable.");
+    const { payload, epoch } = await (await runtime.backup()).snapshot();
+    const { snapshotFingerprint } = await import("./data/backup-format");
+    return { payload, token: epoch + ":" + await snapshotFingerprint(payload) };
+  });
+
+  const replaceWorkspace = (backup: Backup, expected: string) => coordinated(async () => {
+    await verifyRestoreClients();
+    const verify = () => restoreStorageMode(stateStorage, runtime?.verifyActivation ?? (async () => ({ valid: false, message: "Storage runtime unavailable." })));
+    const verified = await verify();
+    if (verified.phase !== mode.phase || verified.fingerprint !== mode.fingerprint) throw new Error("Storage authority changed. Inspect the file again.");
+    if (backup.mode === "legacy" && verified.phase === "legacy") {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (JSON.stringify([legacyEpoch, raw]) !== expected) throw new Error("The workspace changed after inspection. Select the backup again.");
+      const epoch = crypto.randomUUID();
+      // Fence old editors before replacing the one authoritative legacy value.
+      window.localStorage.setItem(LEGACY_RESTORE_EPOCH_KEY, epoch);
+      setLegacyEpoch(epoch);
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(backup.data));
+      setLegacyItems(backup.data);
+      return;
+    }
+    if (backup.mode !== "indexeddb" || verified.phase !== "indexeddb-active" || !runtime?.backup) {
+      throw new Error("The backup and destination require the same verified storage mode.");
+    }
+    await (await runtime.backup()).replace(backup, expected, async () => {
+      const current = await verify();
+      return current.phase === "indexeddb-active" && current.fingerprint === verified.fingerprint;
+    });
+  });
 
   const assertLegacyAuthority = () => {
     const raw = stateStorage.getItem(CUTOVER_STATE_KEY);
@@ -647,6 +712,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
     try { localStorage.setItem(SORT_KEY, value); } catch { /* The current view still works. */ }
   };
   const editorUnavailable = !!editor && (!editable || editor.generation !== authorityGeneration ||
+    editor.workspaceEpoch !== (editor.revision === null ? legacyEpoch : workspaceEpoch) ||
     (editor.revision === null ? mode.phase !== "legacy" : mode.phase !== "indexeddb-active"));
 
   const openEditor = (task: Task | null): void => {
@@ -683,6 +749,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         futureDue: !task && destination === "upcoming",
         authority,
         generation: authorityGeneration,
+        workspaceEpoch: indexed ? workspaceEpoch : legacyEpoch,
       });
     } catch {
       setStorageWarning("Storage mode could not be checked. Try again before editing.");
@@ -690,6 +757,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   };
 
   const editorHasAuthority = (): boolean => !!editor && !editorUnavailable &&
+    editor.workspaceEpoch === (editor.revision === null ? legacyEpoch : workspaceEpoch) &&
     stateStorage.getItem(CUTOVER_STATE_KEY) === editor.authority;
   const authorityError: EditResult = { ok: false, message: "Storage mode changed. Reopen the task in the current mode." };
   const missingTask: EditResult = { ok: false, message: "This task is no longer available. Your draft has not been saved." };
@@ -909,7 +977,6 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
   const updateReady = useSyncExternalStore(subscribeToUpdate, isUpdateReady);
   const pageTitle = segment === "overdue" ? "Overdue" : segment === "due" ? "Due today" : segment === "active" ? "Active tasks" :
     segment === "all" ? "All tasks" : project?.name ?? list?.name ?? destinations.find(([id]) => id === destination)?.[1] ?? "Dashboard";
-  const isTaskView = destination !== "insights" && destination !== "settings";
   const hasSelectedTasks = destination !== "projects" || !!project || !!list;
   const workspaceEditable = !project?.archivedAt && !listProject?.archivedAt;
   const dateViewUnavailable = !rich && (destination === "calendar" || destination === "upcoming" || segment === "due" || segment === "overdue");
@@ -951,7 +1018,15 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
         <LazyDueReminders reminders={scheduling.reminders} tasks={indexedItems}
           occurrences={projectedSchedule.projected} onAction={performSchedule} />
       </Suspense>}
-      {destination === "insights" ? (
+      {destination === "settings" ? (
+        <DynamicImportBoundary fallback="Settings could not be loaded. Reload before trying again.">
+          <Suspense fallback={<p role="status">Loading settings…</p>}>
+            <LazySettings mode={mode.phase} available={!restoring && !!navigator.locks && (rich || mode.phase === "legacy")}
+              theme={theme} onTheme={setTheme} onSnapshot={backupSnapshot} onRestore={replaceWorkspace}
+              size={rich ? indexedItems.length : legacyItems.length} />
+          </Suspense>
+        </DynamicImportBoundary>
+      ) : destination === "insights" ? (
         <>
           {storageWarning && <p role="alert" className="notice notice-error">{storageWarning}</p>}
           <DynamicImportBoundary fallback="Insights could not be loaded. Reload before retrying.">
@@ -964,13 +1039,6 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
             </Suspense>
           </DynamicImportBoundary>
         </>
-      ) : !isTaskView ? (
-        <section className="view-placeholder" aria-labelledby="placeholder-title">
-          <span aria-hidden="true">✦</span><p className="eyebrow">Planned workspace</p>
-          <h2 id="placeholder-title">{pageTitle} is coming next</h2>
-          <p>This destination is ready in the navigation, but its task-management features have not been implemented yet.</p>
-          <a href="#/today" className="primary-button">Return to Today</a>
-        </section>
       ) : (
         <div className="today-view">
           {destination === "today" && <section className="welcome-block" aria-labelledby="today-heading">
@@ -1017,7 +1085,7 @@ const App = ({ runtime: suppliedRuntime, loadRuntime }: AppProps): ReactElement 
           )}
           {destination === "projects" && rich && editable && (route.selection && !project && !list
             ? <p role="status">{observedWorkspaces ? <>This workspace is unavailable. <a href="#/projects">Back to Projects</a></> : "Loading workspaces…"}</p>
-            : workspaceEditable || project ? <WorkspacePanel key={selectionId ?? "all"} data={workspaces} counts={counts}
+            : workspaceEditable || project ? <WorkspacePanel key={workspaceEpoch + (selectionId ?? "all")} data={workspaces} counts={counts}
               project={project} list={list} onAction={performWorkspace} />
             : <p>This list belongs to an archived project. {listProject && <a href={workspaceHref("project", listProject.id)}>Open project</a>}</p>)}
           {destination === "calendar" && rich && editable && <Suspense fallback={<p role="status">Loading calendar…</p>}>

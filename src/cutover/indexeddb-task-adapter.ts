@@ -3,6 +3,7 @@ import { StorageConflictError, StorageError, StorageNotFoundError, toStorageErro
 import type { RecurrenceRule, Subtask, Task, TaskList } from "../data/models";
 import type { TodoRepositories } from "../data/repositories";
 import type { TodoDatabase } from "../data/database";
+import { readWorkspaceGeneration } from "../data/workspace-generation";
 import { detailsError, emptyDetails, linkVersions, localCalendarDate, normalizeTagName, type TagSnapshot, type TaskDetails } from "../task-details";
 import { validateTaskTitle } from "../task-title";
 import { moveItem } from "../task-organization";
@@ -374,19 +375,23 @@ export class IndexedDbTaskAdapter {
     });
   }
 
+  async workspaceEpoch(): Promise<string> { return (await readWorkspaceGeneration(this.database)).epoch; }
+
   observe(onTasks: TaskListener, onError: ErrorListener, onTags?: (snapshot: TagSnapshot) => void,
-    onSubtasks?: (subtasks: Subtask[]) => void, onWorkspaces?: (value: Workspaces) => void): () => void {
+    onSubtasks?: (subtasks: Subtask[]) => void, onWorkspaces?: (value: Workspaces) => void,
+    onEpoch?: (epoch: string) => void): () => void {
     const subscription: Subscription = onTags
       ? liveQuery(() => this.database.transaction("r", [this.database.tasks, this.database.tags, this.database.taskTags, this.database.subtasks,
-        this.database.projects, this.database.lists, this.database.categories],
+        this.database.projects, this.database.lists, this.database.categories, this.database.applicationMetadata],
         async () => {
-          const [tasks, snapshot, subtasks, workspaces] = await Promise.all([
+          const [tasks, snapshot, subtasks, workspaces, epoch] = await Promise.all([
             this.list(), this.tagSnapshot(), onSubtasks ? this.repositories.subtasks.list() : [],
-            onWorkspaces ? this.workspaceSnapshot() : null,
+            onWorkspaces ? this.workspaceSnapshot() : null, onEpoch ? this.workspaceEpoch() : "",
           ]);
-          return { tasks, snapshot, subtasks, workspaces };
+          return { tasks, snapshot, subtasks, workspaces, epoch };
         }))
-        .subscribe({ next: ({ tasks, snapshot, subtasks, workspaces }) => {
+        .subscribe({ next: ({ tasks, snapshot, subtasks, workspaces, epoch }) => {
+          onEpoch?.(epoch);
           onTasks(tasks); onTags(snapshot); onSubtasks?.(subtasks); if (workspaces) onWorkspaces?.(workspaces);
         },
           error: (error) => onError(toStorageError(error)) })
